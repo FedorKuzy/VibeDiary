@@ -24,7 +24,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -37,6 +36,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
+import androidx.compose.material.icons.automirrored.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -61,6 +62,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -70,6 +72,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import ru.mesh.expressive.MainActivity
@@ -91,9 +94,11 @@ import ru.mesh.expressive.ui.components.ExpressiveHomeworkSegmentCard
 import ru.mesh.expressive.ui.components.ExpressivePullToRefreshBox
 import ru.mesh.expressive.ui.components.FlashcardsSheet
 import ru.mesh.expressive.ui.components.HiddenSubjectsBannerPill
+import ru.mesh.expressive.ui.components.OnDeskFocusSheet
 import ru.mesh.expressive.ui.components.RecentMarksDashboardSection
 import ru.mesh.expressive.ui.components.SubjectCustomizationSheet
 import ru.mesh.expressive.ui.components.SubjectExpressiveIconBadge
+import ru.mesh.expressive.ui.components.rememberExpressiveHaptics
 import ru.mesh.expressive.ui.components.computeDashboardSpans
 import ru.mesh.expressive.ui.components.computeNextSchoolDayInfo
 import ru.mesh.expressive.ui.components.expressiveBounceClick
@@ -108,6 +113,7 @@ import ru.mesh.expressive.ui.viewmodel.DashboardDay
 import ru.mesh.expressive.ui.viewmodel.MainTab
 import ru.mesh.expressive.ui.viewmodel.MeshMainViewModel
 import ru.mesh.expressive.util.CdzSourceKind
+import ru.mesh.expressive.util.ClassChatDigestDialog
 import ru.mesh.expressive.util.DateUtils
 import ru.mesh.expressive.util.FocusTimerManager
 import ru.mesh.expressive.util.FocusTimerState
@@ -152,6 +158,7 @@ fun DashboardScreen(
     val subjectSummaries by viewModel.subjectSummaries.collectAsState()
     val roundingLimits by viewModel.roundingLimits.collectAsState()
     val showWeightedGpa by viewModel.showWeightedGpa.collectAsState()
+    val studyPeriodMode by viewModel.studyPeriodMode.collectAsState()
     val lessonNotesVersion by viewModel.lessonNotesVersion.collectAsState()
     val vacationPeriods by viewModel.vacationPeriods.collectAsState()
     val dashboardContext = LocalContext.current
@@ -236,6 +243,7 @@ fun DashboardScreen(
         subjectSummaries = subjectSummaries,
         roundingLimits = roundingLimits,
         showWeightedGpa = showWeightedGpa,
+        studyPeriodMode = studyPeriodMode,
         sessionManager = viewModel.sessionManager,
         lessonNotesVersion = lessonNotesVersion,
         vacationPeriods = vacationPeriods,
@@ -255,6 +263,7 @@ fun DashboardScreen(
         onOpenHomeworkDetails = { viewModel.openHomeworkDetails(it) },
         onToggleHomework = { viewModel.toggleHomework(it) },
         onOpenMarkDetails = { viewModel.openMarkDetails(it) },
+        onOpenMarkCalculator = { viewModel.openMarkCalculator(it) },
         onOpenTestExecution = { url, title, hwEntryId, materialUuid, lessonId ->
             viewModel.openTestExecution(
                 url = url,
@@ -300,6 +309,7 @@ fun DashboardContent(
     subjectSummaries: List<SubjectSummary> = emptyList(),
     roundingLimits: RoundingLimits = RoundingLimits(),
     showWeightedGpa: Boolean = true,
+    studyPeriodMode: String = "AUTO",
     sessionManager: SessionManager? = null,
     lessonNotesVersion: Int = 0,
     vacationPeriods: List<VacationPeriodInfo> = emptyList(),
@@ -316,6 +326,7 @@ fun DashboardContent(
     onOpenHomeworkDetails: (HomeworkItem) -> Unit,
     onToggleHomework: (String) -> Unit,
     onOpenMarkDetails: (MarkItem) -> Unit = {},
+    onOpenMarkCalculator: (SubjectSummary) -> Unit = {},
     onOpenTestExecution: (url: String, title: String, homeworkEntryId: Long?, materialUuid: String?, lessonId: Long?) -> Unit = { _, _, _, _, _ -> },
     onToggleAntiStressMode: (Boolean) -> Unit = {},
     onMoveBlock: (Int, Int) -> Unit = { _, _ -> },
@@ -337,6 +348,9 @@ fun DashboardContent(
     var showFlashcardsSheet by remember { mutableStateOf(false) }
     var showSubjectsSheet by remember { mutableStateOf(false) }
     var showTomorrowBackpackSheet by remember { mutableStateOf(false) }
+    var showOnDeskFocusSheet by remember { mutableStateOf(false) }
+    var showClassChatDigestDialog by remember { mutableStateOf(false) }
+    val expressiveHaptics = rememberExpressiveHaptics()
     var isPrivacyCurtainVisible by rememberSaveable { mutableStateOf(false) }
     var isBriefingExpanded by rememberSaveable { mutableStateOf(true) }
     var briefingNowTime by remember { mutableStateOf(LocalTime.now()) }
@@ -353,12 +367,24 @@ fun DashboardContent(
     val visibleRecentMarks = remember(recentMarks, subjectCustomization) {
         recentMarks.filterNot { SubjectCustomizationStore.isHidden(it.subject, subjectCustomization) }
     }
-    val periodComparisons = remember(subjectSummaries, subjectCustomization, showWeightedGpa) {
-        SubjectCustomizationStore.computePeriodComparison(
-            subjectSummaries = subjectSummaries,
+    val periodComparisons = remember(subjectSummaries, subjectCustomization, showWeightedGpa, studyPeriodMode) {
+        val modeFilteredSummaries = if (studyPeriodMode != "AUTO") {
+            subjectSummaries.map { s ->
+                s.copy(periods = SubjectSummary.filterPeriodsForStudyMode(s.periods, studyPeriodMode))
+            }
+        } else {
+            subjectSummaries
+        }
+        val raw = SubjectCustomizationStore.computePeriodComparison(
+            subjectSummaries = modeFilteredSummaries,
             state = subjectCustomization,
             showWeighted = showWeightedGpa
         )
+        if (studyPeriodMode != "AUTO") {
+            raw.filter { SubjectSummary.matchesStudyPeriodMode(it.title, studyPeriodMode) }
+        } else {
+            raw
+        }
     }
     LaunchedEffect(isInspectionMode) {
         if (!isInspectionMode) {
@@ -748,6 +774,83 @@ fun DashboardContent(
                     }
                 }
 
+                if (!isEditMode) {
+                    item(key = "v53_desk_and_chat_chips", span = { GridItemSpan(2) }) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                onClick = {
+                                    expressiveHaptics.tap()
+                                    showOnDeskFocusSheet = true
+                                },
+                                shape = PillShape,
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Timer,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "На парте",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Surface(
+                                onClick = {
+                                    expressiveHaptics.tap()
+                                    showClassChatDigestDialog = true
+                                },
+                                shape = PillShape,
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Forum,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Сводка в чат",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 if (showMorningBriefing) {
                     item(key = "v41_morning_briefing_card", span = { GridItemSpan(2) }) {
                         SmartMorningBriefingCard(
@@ -937,7 +1040,6 @@ fun DashboardContent(
                             dragDelta = Offset.Zero
                             isOverTrash = false
                             lastSwappedWith = null
-                            lastSwappedWith = null
                             if (shouldDelete && finishedBlock != null) {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 blockBounds.remove(finishedBlock)
@@ -960,6 +1062,7 @@ fun DashboardContent(
                             subjectSummaries = subjectSummaries,
                             roundingLimits = roundingLimits,
                             showWeightedGpa = showWeightedGpa,
+                            studyPeriodMode = studyPeriodMode,
                             sessionManager = sessionManager,
                             lessonNotesVersion = lessonNotesVersion,
                             todayIso = todayIso,
@@ -1030,6 +1133,7 @@ fun DashboardContent(
                     subjectSummaries = subjectSummaries,
                     roundingLimits = roundingLimits,
                     showWeightedGpa = showWeightedGpa,
+                    studyPeriodMode = studyPeriodMode,
                     sessionManager = sessionManager,
                     lessonNotesVersion = lessonNotesVersion,
                     todayIso = todayIso,
@@ -1130,6 +1234,34 @@ fun DashboardContent(
         )
     }
 
+    if (showOnDeskFocusSheet) {
+        OnDeskFocusSheet(
+            todayLessons = visibleScheduleToday,
+            tomorrowLessons = visibleScheduleTomorrow,
+            homeworkList = visibleHomeworkList,
+            subjectSummaries = subjectSummaries,
+            roundingLimits = roundingLimits,
+            showWeightedGpa = showWeightedGpa,
+            studyPeriodMode = studyPeriodMode,
+            subjectCustomization = subjectCustomization,
+            sessionManager = sessionManager,
+            onOpenCalculator = onOpenMarkCalculator,
+            onDismiss = { showOnDeskFocusSheet = false }
+        )
+    }
+
+    if (showClassChatDigestDialog) {
+        val digestTargetIso = nextSchoolDayInfo.targetIso
+        val digestLessons = weekSchedule[digestTargetIso]?.takeIf { it.isNotEmpty() } ?: visibleScheduleTomorrow
+        ClassChatDigestDialog(
+            dateIso = digestTargetIso,
+            lessons = digestLessons,
+            homeworks = visibleHomeworkList,
+            subjectCustomState = subjectCustomization,
+            onDismiss = { showClassChatDigestDialog = false }
+        )
+    }
+
     if (isPrivacyCurtainVisible) {
         PrivacyCurtainOverlay(
             onReveal = { isPrivacyCurtainVisible = false }
@@ -1154,6 +1286,7 @@ private fun DashboardBlockItemContent(
     subjectSummaries: List<SubjectSummary> = emptyList(),
     roundingLimits: RoundingLimits = RoundingLimits(),
     showWeightedGpa: Boolean = true,
+    studyPeriodMode: String = "AUTO",
     sessionManager: SessionManager? = null,
     lessonNotesVersion: Int = 0,
     todayIso: String = remember { java.time.LocalDate.now().toString() },
@@ -1532,7 +1665,7 @@ private fun DashboardBlockItemContent(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Icon(
-                                imageVector = Icons.Rounded.TrendingUp,
+                                imageVector = Icons.AutoMirrored.Rounded.TrendingUp,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(18.dp)
@@ -1731,7 +1864,7 @@ private fun DashboardBlockItemContent(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.MenuBook,
+                        imageVector = Icons.AutoMirrored.Rounded.MenuBook,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onPrimaryContainer,
                         modifier = Modifier.size(22.dp)
@@ -1824,6 +1957,7 @@ private fun DashboardBlockItemContent(
                         homeworkList = homeworkList,
                         roundingLimits = roundingLimits,
                         showWeightedGpa = showWeightedGpa,
+                        studyPeriodMode = studyPeriodMode,
                         isAntiStressMode = isAntiStressMode,
                         sessionManager = sessionManager,
                         lessonNotesVersion = lessonNotesVersion,
@@ -2045,6 +2179,7 @@ private fun SmartNextLessonCard(
     homeworkList: List<HomeworkItem>,
     roundingLimits: RoundingLimits,
     showWeightedGpa: Boolean,
+    studyPeriodMode: String = "AUTO",
     isAntiStressMode: Boolean,
     sessionManager: SessionManager?,
     lessonNotesVersion: Int,
@@ -2057,14 +2192,14 @@ private fun SmartNextLessonCard(
     onOpenTestExecution: (url: String, title: String, homeworkEntryId: Long?, materialUuid: String?, lessonId: Long?) -> Unit
 ) {
     val lesson = match.lesson
-    val isDark = isSystemInDarkTheme()
+    val isDark = LocalIsDarkTheme.current
     val context = LocalContext.current
 
     val subjectSummary = remember(lesson, subjectSummaries) {
         findSubjectSummaryForLesson(lesson, subjectSummaries)
     }
-    val subjectAvg = remember(subjectSummary, showWeightedGpa) {
-        subjectSummary?.getCurrentPeriodAverage(showWeightedGpa)?.takeIf { it > 0.0 }
+    val subjectAvg = remember(subjectSummary, showWeightedGpa, studyPeriodMode) {
+        subjectSummary?.getCurrentPeriodAverage(showWeightedGpa, periodMode = studyPeriodMode)?.takeIf { it > 0.0 }
             ?: subjectSummary?.getEffectiveAverage(showWeightedGpa)?.takeIf { it > 0.0 }
     }
     val relevantMarks = remember(subjectSummary, lesson.marks) {
@@ -2102,7 +2237,7 @@ private fun SmartNextLessonCard(
         val lessonMat = lesson.testMaterials.firstOrNull { !it.url.isNullOrBlank() }
         when {
             hwMat != null -> SmartNextLessonCdzTarget(
-                url = hwMat.url!!,
+                url = hwMat.url.orEmpty(),
                 title = "${lesson.subject}: ${hwMat.title}".trimEnd(':', ' '),
                 homeworkEntryId = hwMat.homeworkEntryId ?: matchedHomework.homeworkEntryId ?: matchedHomework.homeworkEntryStudentId,
                 materialUuid = hwMat.materialUuid ?: matchedHomework.materialRefs?.firstOrNull()?.uuid,
@@ -2116,7 +2251,7 @@ private fun SmartNextLessonCard(
                 lessonId = matchedHomework.lessonId ?: lessonNumericId
             )
             lessonMat != null -> SmartNextLessonCdzTarget(
-                url = lessonMat.url!!,
+                url = lessonMat.url.orEmpty(),
                 title = "${lesson.subject}: ${lessonMat.title}".trimEnd(':', ' '),
                 homeworkEntryId = lessonMat.homeworkEntryId,
                 materialUuid = lessonMat.materialUuid,
@@ -2240,7 +2375,7 @@ private fun SmartNextLessonCard(
                         size = 30.dp
                     )
                     Text(
-                        text = SubjectCustomizationStore.formatDisplayName(
+                        text = SubjectCustomizationStore.formatNameWithoutEmoji(
                             lesson.subject.ifBlank { "Урок" },
                             subjectCustomization
                         ),
@@ -2825,7 +2960,7 @@ private fun LessonMarksRow(
         if (hasMark) {
             val isPt = lesson.isPoint || lesson.rawMark?.endsWith(".") == true || lesson.rawMark == "."
             val baseText = when {
-                !lesson.rawMark.isNullOrBlank() -> lesson.rawMark!!
+                !lesson.rawMark.isNullOrBlank() -> lesson.rawMark
                 isPt -> if (lesson.mark != null) "${lesson.mark}." else "•"
                 lesson.mark != null -> "${lesson.mark}"
                 else -> "•"
@@ -2850,9 +2985,12 @@ fun LessonCard(
     onClick: (() -> Unit)? = null
 ) {
     val displaySubject = remember(lesson.subject, subjectCustomization) {
-        SubjectCustomizationStore.formatDisplayName(lesson.subject, subjectCustomization)
+        SubjectCustomizationStore.formatNameWithoutEmoji(lesson.subject, subjectCustomization)
     }
-    val isDark = isSystemInDarkTheme()
+    val teacherShort = remember(lesson.teacherName) {
+        ru.mesh.expressive.util.ProfileNameFormatter.formatTeacherNamePatronymic(lesson.teacherName)
+    }
+    val isDark = LocalIsDarkTheme.current
     val showReplacedBadge = ScheduleChangeDetector.shouldShowReplacementBadgeInUi(lesson, advSettings)
     var isOngoing by remember(lesson.id, lesson.date, lesson.startTime, lesson.endTime, lesson.isOngoing, lesson.isCanceled) {
         mutableStateOf(isLessonCurrentlyOngoing(lesson))
@@ -2996,6 +3134,24 @@ fun LessonCard(
                         LessonAttendanceBadge(status = lesson.attendanceStatus, compact = true)
                         LessonMarksRow(lesson = lesson, compact = true)
                     }
+                }
+
+                if (teacherShort.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = teacherShort,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .padding(start = 32.dp)
+                            .privacyCategoryBlur(
+                                category = PrivacyMaskCategory.LESSONS,
+                                shape = RoundedCornerShape(5.dp),
+                                blurRadius = 8.dp
+                            )
+                    )
                 }
 
                 if (showReplacedBadge) {
@@ -3168,6 +3324,22 @@ fun LessonCard(
                             )
                         }
                     }
+                }
+
+                if (teacherShort.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = teacherShort,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.privacyCategoryBlur(
+                            category = PrivacyMaskCategory.LESSONS,
+                            shape = RoundedCornerShape(6.dp),
+                            blurRadius = 8.dp
+                        )
+                    )
                 }
 
                 if (showReplacedBadge) {
@@ -4314,12 +4486,17 @@ private fun SmartMorningBriefingCard(
             "Уроков сегодня нет"
         } else {
             val timePart = nextLesson.startTime.trim().ifBlank { "Скоро" }
-            val roomPart = nextLesson.room.trim().takeIf { it.isNotBlank() }?.let { " · каб. $it" }.orEmpty()
+            val roomPart = nextLesson.room.trim().takeIf { it.isNotBlank() && it != "—" }?.let { " · каб. $it" }.orEmpty()
+            val teacherPart = ru.mesh.expressive.util.ProfileNameFormatter
+                .formatTeacherNamePatronymic(nextLesson.teacherName)
+                .takeIf { it.isNotBlank() }
+                ?.let { " · $it" }
+                .orEmpty()
             val formattedSubject = SubjectCustomizationStore.formatDisplayName(
                 nextLesson.subject.ifBlank { "Урок" },
                 subjectCustomization
             )
-            "$timePart · $formattedSubject$roomPart"
+            "$timePart · $formattedSubject$roomPart$teacherPart"
         }
     }
     val hwLine = remember(unfinishedHwCount, unfinishedCdzCount) {
@@ -4790,10 +4967,13 @@ private fun LessonLineHeroCard(
                                 )
                             )
                             val curRoom = formatLessonLineRoom(currentLesson.room)
+                            val curTeacher = ru.mesh.expressive.util.ProfileNameFormatter
+                                .formatTeacherNamePatronymic(currentLesson.teacherName)
                             Text(
                                 text = buildString {
                                     append("${currentLesson.startTime.take(5)}–${currentLesson.endTime.take(5)}")
                                     if (curRoom.isNotBlank()) append(" · $curRoom")
+                                    if (curTeacher.isNotBlank()) append(" · $curTeacher")
                                 },
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     fontFeatureSettings = "tnum"
@@ -4840,6 +5020,22 @@ private fun LessonLineHeroCard(
                                     blurRadius = 9.dp
                                 )
                             )
+                            val nextTeacher = ru.mesh.expressive.util.ProfileNameFormatter
+                                .formatTeacherNamePatronymic(nextLesson.teacherName)
+                            if (nextTeacher.isNotBlank()) {
+                                Text(
+                                    text = nextTeacher,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.privacyCategoryBlur(
+                                        category = PrivacyMaskCategory.LESSONS,
+                                        shape = RoundedCornerShape(4.dp),
+                                        blurRadius = 7.dp
+                                    )
+                                )
+                            }
                         }
                     }
 
@@ -4950,7 +5146,7 @@ private fun PeriodComparisonCard(
     onOpenMarks: () -> Unit
 ) {
     if (entries.isEmpty()) return
-    val isDark = isSystemInDarkTheme()
+    val isDark = LocalIsDarkTheme.current
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -5104,20 +5300,43 @@ private fun PeriodComparisonCard(
 private fun PrivacyCurtainOverlay(
     onReveal: () -> Unit
 ) {
+    val isDarkTheme = LocalIsDarkTheme.current
     Dialog(
         onDismissRequest = onReveal,
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
             decorFitsSystemWindows = false,
             dismissOnBackPress = true,
-            dismissOnClickOutside = true
+            dismissOnClickOutside = false
         )
     ) {
+        val view = LocalView.current
+        if (!view.isInEditMode) {
+            SideEffect {
+                val window = (view.parent as? DialogWindowProvider)?.window
+                if (window != null) {
+                    window.setDimAmount(0f)
+                    window.setLayout(
+                        android.view.WindowManager.LayoutParams.MATCH_PARENT,
+                        android.view.WindowManager.LayoutParams.MATCH_PARENT
+                    )
+                    androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
+                    @Suppress("DEPRECATION")
+                    window.statusBarColor = android.graphics.Color.TRANSPARENT
+                    @Suppress("DEPRECATION")
+                    window.navigationBarColor = android.graphics.Color.TRANSPARENT
+                    androidx.core.view.WindowCompat.getInsetsController(window, view).apply {
+                        isAppearanceLightStatusBars = !isDarkTheme
+                        isAppearanceLightNavigationBars = !isDarkTheme
+                    }
+                }
+            }
+        }
         Surface(
             modifier = Modifier
                 .fillMaxSize()
                 .clickable(onClick = onReveal),
-            color = MaterialTheme.colorScheme.surface
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 1f)
         ) {
             Box(
                 modifier = Modifier
@@ -5209,7 +5428,7 @@ private fun TomorrowBackpackChecklistSheet(
                     result += BackpackSubjectRow(
                         key = key,
                         originalSubject = clean,
-                        displaySubject = SubjectCustomizationStore.formatDisplayName(clean, subjectCustomization),
+                        displaySubject = SubjectCustomizationStore.formatNameWithoutEmoji(clean, subjectCustomization),
                         homeworkSummary = hwByKey[key] ?: lesson.homework?.trim()?.takeIf { it.isNotBlank() }
                     )
                 }

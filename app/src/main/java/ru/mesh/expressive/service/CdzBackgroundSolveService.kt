@@ -76,6 +76,8 @@ class CdzBackgroundSolveService : Service() {
         val url: String,
         val isGiftQuest: Boolean = false,
         val subject: String = "",
+        val materialUuid: String? = null,
+        val homeworkEntryId: Long? = null,
     ) {
         fun resolvedSubjectHint(): String {
             val explicit = subject.trim()
@@ -159,19 +161,23 @@ class CdzBackgroundSolveService : Service() {
         when (intent?.action) {
             ACTION_EXPORT_COLLAGES -> {
                 cancelStaleSummaryNotification()
-                var prevJob: Job?
-                var newJob: Job
+                var prevJob: Job? = null
+                var newJob: Job? = null
                 synchronized(workerLock) {
                     activeNotifTitle = "Коллажи + промпт ЦДЗ"
                     val initialTitle = peekNextExportTitle() ?: "ЦДЗ"
-                    enterForeground(
-                        buildProgressNotification(
-                            title = activeNotifTitle,
-                            contentText = "Подготовка: $initialTitle",
-                            current = 0,
-                            total = exportQueueSnapshotSize().coerceAtLeast(1),
-                        ),
-                    )
+                    if (!enterForeground(
+                            buildProgressNotification(
+                                title = activeNotifTitle,
+                                contentText = "Подготовка: $initialTitle",
+                                current = 0,
+                                total = exportQueueSnapshotSize().coerceAtLeast(1),
+                            ),
+                        )
+                    ) {
+                        clearAllQueues()
+                        return START_NOT_STICKY
+                    }
                     acquireWakeLock(BATCH_WAKELOCK_MS)
                     prevJob = workerJob
                     if (prevJob?.isActive == true) {
@@ -180,25 +186,29 @@ class CdzBackgroundSolveService : Service() {
                     newJob = startExportCollagesLoopLocked()
                 }
                 prevJob?.cancel()
-                newJob.start()
+                newJob?.start()
             }
 
             ACTION_SUBMIT_PREFILLED -> {
                 cancelStaleSummaryNotification()
-                var prevJob: Job?
-                var newJob: Job
+                var prevJob: Job? = null
+                var newJob: Job? = null
                 synchronized(workerLock) {
                     activeNotifTitle = "Сдача ответов ЦДЗ"
                     val req = peekPrefilledRequest()
                     val initialTitle = req?.items?.firstOrNull()?.title?.takeIf { it.isNotBlank() } ?: "ЦДЗ"
-                    enterForeground(
-                        buildProgressNotification(
-                            title = activeNotifTitle,
-                            contentText = "Подготовка: $initialTitle",
-                            current = 0,
-                            total = (req?.items?.size ?: 1).coerceAtLeast(1),
-                        ),
-                    )
+                    if (!enterForeground(
+                            buildProgressNotification(
+                                title = activeNotifTitle,
+                                contentText = "Подготовка: $initialTitle",
+                                current = 0,
+                                total = (req?.items?.size ?: 1).coerceAtLeast(1),
+                            ),
+                        )
+                    ) {
+                        clearAllQueues()
+                        return START_NOT_STICKY
+                    }
                     acquireWakeLock(BATCH_WAKELOCK_MS)
                     prevJob = workerJob
                     if (prevJob?.isActive == true) {
@@ -207,7 +217,7 @@ class CdzBackgroundSolveService : Service() {
                     newJob = startSubmitPrefilledLoopLocked()
                 }
                 prevJob?.cancel()
-                newJob.start()
+                newJob?.start()
             }
 
             ACTION_CANCEL -> {
@@ -886,6 +896,18 @@ class CdzBackgroundSolveService : Service() {
                 val summary = fiz.completeAttempt()
                 val score = summary.optInt("raw", -1).takeIf { it >= 0 }
                 val max = summary.optInt("max", -1).takeIf { it > 0 }
+                runCatching {
+                    ru.mesh.expressive.data.local.CdzLocalResultCache.record(
+                        context = applicationContext,
+                        sessionManager = sessionManager,
+                        materialUuid = item.materialUuid,
+                        homeworkEntryId = item.homeworkEntryId,
+                        challengeId = "fizikon_${fiz.sessionId}",
+                        attemptId = fiz.sessionId,
+                        score = score ?: -1,
+                        maxScore = max ?: -1,
+                    )
+                }
                 BgCdzResultEntry(
                     title = item.title,
                     gotScore = score,
@@ -1036,11 +1058,26 @@ class CdzBackgroundSolveService : Service() {
                 val info = rawResult?.optJSONObject("attempt_info")
                 val rawScore = info?.optDouble("got_score", -1.0)?.takeIf { !it.isNaN() && it >= 0.0 }
                 val rawMax = info?.optDouble("max_score", -1.0)?.takeIf { !it.isNaN() && it > 0.0 }
+                val finalScoreInt = rawScore?.roundToInt()
+                val finalMaxInt = rawMax?.roundToInt()
+                runCatching {
+                    ru.mesh.expressive.data.local.CdzLocalResultCache.record(
+                        context = applicationContext,
+                        sessionManager = sessionManager,
+                        materialUuid = item.materialUuid,
+                        homeworkEntryId = item.homeworkEntryId,
+                        challengeId = challenge.takeIf { it.isNotBlank() }
+                            ?: CdzSolveClient.challengeOf(item.url),
+                        attemptId = attemptId,
+                        score = finalScoreInt ?: -1,
+                        maxScore = finalMaxInt ?: -1,
+                    )
+                }
 
                 BgCdzResultEntry(
                     title = item.title,
-                    gotScore = rawScore?.roundToInt(),
-                    maxScore = rawMax?.roundToInt(),
+                    gotScore = finalScoreInt,
+                    maxScore = finalMaxInt,
                     isGiftQuest = isGiftsPack,
                     error = null,
                     resultUrl = "${CdzSolveClient.BASE}/exam/challenge/$challenge/attempt/$attemptId",
@@ -1144,15 +1181,17 @@ class CdzBackgroundSolveService : Service() {
         )
         if (!MarksNotificationManager.hasNotificationPermission(this)) return
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        nm.notify(
-            NOTIF_FOREGROUND_ID,
-            buildProgressNotification(
-                title = notifTitle,
-                contentText = text,
-                current = completedCount,
-                total = totalCount,
-            ),
-        )
+        runCatching {
+            nm.notify(
+                NOTIF_FOREGROUND_ID,
+                buildProgressNotification(
+                    title = notifTitle,
+                    contentText = text,
+                    current = completedCount,
+                    total = totalCount,
+                ),
+            )
+        }
     }
 
     private fun postExportSummaryNotification(
@@ -1211,7 +1250,7 @@ class CdzBackgroundSolveService : Service() {
             )
         }
 
-        nm.notify(NOTIF_SUMMARY_ID, builder.build())
+        runCatching { nm.notify(NOTIF_SUMMARY_ID, builder.build()) }
     }
 
     private fun postSummaryNotification(
@@ -1239,7 +1278,7 @@ class CdzBackgroundSolveService : Service() {
             .setContentIntent(buildOpenCdzStatsPendingIntent(this))
             .build()
 
-        nm.notify(NOTIF_SUMMARY_ID, notification)
+        runCatching { nm.notify(NOTIF_SUMMARY_ID, notification) }
     }
 
     private fun buildProgressNotification(
@@ -1293,8 +1332,8 @@ class CdzBackgroundSolveService : Service() {
         jobToCancel?.cancel()
     }
 
-    private fun enterForeground(notification: Notification) {
-        runCatching {
+    private fun enterForeground(notification: Notification): Boolean {
+        return runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(
                     NOTIF_FOREGROUND_ID,
@@ -1304,8 +1343,16 @@ class CdzBackgroundSolveService : Service() {
             } else {
                 startForeground(NOTIF_FOREGROUND_ID, notification)
             }
-        }.onFailure {
+            true
+        }.getOrElse {
+            _isRunning.value = false
+            _statusText.value = ""
+            _liveSolveStatus.value = _liveSolveStatus.value.copy(
+                isRunning = false,
+                currentAction = "",
+            )
             stopServiceCleanly()
+            false
         }
     }
 
@@ -1484,8 +1531,9 @@ class CdzBackgroundSolveService : Service() {
         private fun extractBalancedJsonCandidate(raw: String): String? {
             for (match in FENCED_BLOCK_REGEX.findAll(raw)) {
                 val block = match.groupValues[1].trim()
-                if (block.startsWith("{") && runCatching { JSONObject(block) }.isSuccess) return block
-                if (block.startsWith("[") && runCatching { JSONArray(block) }.isSuccess) return block
+                val sanitized = CdzHumanTimingHelper.sanitizeRelaxedJson(block).trim()
+                if (sanitized.startsWith("{") && runCatching { JSONObject(sanitized) }.isSuccess) return sanitized
+                if (sanitized.startsWith("[") && runCatching { JSONArray(sanitized) }.isSuccess) return sanitized
                 findValidBalancedJsonSlice(block)?.let { return it }
             }
             return findValidBalancedJsonSlice(raw)
@@ -1503,7 +1551,7 @@ class CdzBackgroundSolveService : Service() {
                 }
                 val end = findBalancedEnd(raw, pos)
                 if (end != null) {
-                    val slice = raw.substring(pos, end + 1)
+                    val slice = CdzHumanTimingHelper.sanitizeRelaxedJson(raw.substring(pos, end + 1))
                     val isValid = if (ch == '{') {
                         runCatching { JSONObject(slice) }.isSuccess
                     } else {
@@ -1846,6 +1894,8 @@ class CdzBackgroundSolveService : Service() {
                                 url = url,
                                 isGiftQuest = obj.optBoolean("isGiftQuest", false),
                                 subject = obj.optString("subject").trim(),
+                                materialUuid = obj.optString("materialUuid").trim().takeIf { it.isNotBlank() },
+                                homeworkEntryId = obj.optLong("homeworkEntryId", 0L).takeIf { it > 0L },
                             ),
                         )
                     }
@@ -1874,7 +1924,9 @@ class CdzBackgroundSolveService : Service() {
                             .put("title", item.title)
                             .put("url", item.url)
                             .put("isGiftQuest", item.isGiftQuest)
-                            .put("subject", item.subject),
+                            .put("subject", item.subject)
+                            .put("materialUuid", item.materialUuid ?: "")
+                            .put("homeworkEntryId", item.homeworkEntryId ?: 0L),
                     )
                 }
                 val editor = context.applicationContext
@@ -1912,6 +1964,9 @@ class CdzBackgroundSolveService : Service() {
                 action = ACTION_EXPORT_COLLAGES
             }
             runCatching { ContextCompat.startForegroundService(appCtx, intent) }
+                .onFailure {
+                    synchronized(queueLock) { pendingExportQueue.clear() }
+                }
         }
 
         fun startSubmitPrefilledAnswers(
@@ -1960,6 +2015,9 @@ class CdzBackgroundSolveService : Service() {
                 action = ACTION_SUBMIT_PREFILLED
             }
             runCatching { ContextCompat.startForegroundService(appCtx, intent) }
+                .onFailure {
+                    synchronized(queueLock) { pendingPrefilledRequest = null }
+                }
         }
 
         fun clearLastFailedItems() {

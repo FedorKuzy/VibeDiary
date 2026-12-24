@@ -542,6 +542,35 @@ data class CohortDaySignal(
 )
 
 /**
+ * Одно допустимое целочисленное состояние `(S, W)` ученика непосредственно перед датой `dateBefore`,
+ * полученное точным пересечением решётки рациональных дробей по непрерывной многодневной истории.
+ */
+data class PriorRationalState(
+    val sum: Int,
+    val weight: Int,
+    val probability: Double,
+    val negLogPrior: Double,
+    val pathPenalty: Double
+)
+
+/**
+ * Апостериорное распределение допустимых целочисленных пар `(S_prev, W_prev)` ученика на дату `dateBefore`.
+ */
+data class StudentPriorStateDistribution(
+    val studentKey: String,
+    val dateBefore: String,
+    val avgBefore: Double,
+    val states: List<PriorRationalState>,
+    val historyDaysUsed: Int,
+    val transitionsUsed: Int,
+    val exactPinnedWeight: Int?,
+    val modalWeight: Int,
+    val minWeight: Int,
+    val maxWeight: Int,
+    val usedHistory: Boolean
+)
+
+/**
  * Движок полного рассекречивания оценок одноклассников по рейтингу (Год / Полугодие / Месяц):
  * - Персистентное хранилище до 45 дней снимков (общий рейтинг и каждый предмет subjectId).
  * - МЕХАНИКА №1: `deAnonymizeSubjectMarks` — теоретико-числовая решётка рациональных дробей
@@ -1120,6 +1149,645 @@ object ClassmateRatingDeltaStore {
     }
 
     // ==================== МЕХАНИКА №1: Решётка дробей и состав оценок ====================
+
+    /**
+     * Целочисленное масштабирование округлённого до 2 знаков среднего балла в `[200..500]`.
+     */
+    fun scaled100(
+        avg: Double,
+        mode: AverageRoundingMode = AverageRoundingMode.HALF_UP
+    ): Int = round(round2(avg, mode) * 100.0).toInt()
+
+    /**
+     * Точная целочисленная проверка принадлежности пары `(sum, weight)` решётке дробей для
+     * округлённого среднего `targetScaled100 / 100.0` без погрешностей IEEE-754:
+     *   - HALF_UP: `(2*A - 1)*W <= 200*S < (2*A + 1)*W`
+     *   - HALF_EVEN: замкнутый интервал для чётных `A`, строго открытый для нечётных `A`.
+     */
+    fun matchesLatticeExact(
+        sum: Int,
+        weight: Int,
+        targetScaled100: Int,
+        mode: AverageRoundingMode = AverageRoundingMode.HALF_UP
+    ): Boolean {
+        if (weight <= 0 || sum < 2 * weight || sum > 5 * weight) return false
+        val lhs = 200L * sum.toLong()
+        val low = (2L * targetScaled100.toLong() - 1L) * weight.toLong()
+        val high = (2L * targetScaled100.toLong() + 1L) * weight.toLong()
+        return when (mode) {
+            AverageRoundingMode.HALF_UP -> lhs >= low && lhs < high
+            AverageRoundingMode.HALF_EVEN -> {
+                if (targetScaled100 % 2 == 0) lhs >= low && lhs <= high
+                else lhs > low && lhs < high
+            }
+        }
+    }
+
+    /**
+     * Этап 1 (Multi-Day Exact Rational Lattice Prior):
+     * Сканирует всю непрерывную историю снимков предмета `subjectKey` до `dateBefore` включительно
+     * (соблюдая `maxGapDays = MAX_CONTINUOUS_GAP_DAYS`, чтобы крупные пробелы не искажали `(S, W)`),
+     * выполняет точное пересечение целочисленной решётки `(200*mu - 1)*W <= 200*S < (200*mu + 1)*W`
+     * и возвращает нормированное апостериорное распределение `(S_prev, W_prev)` на дату `dateBefore`.
+     */
+    fun estimateStudentPriorStateOnDate(
+        allSnapshots: List<ClassmateRatingSnapshot>,
+        subjectKey: String,
+        dateBefore: String,
+        studentKey: String,
+        profileId: Long = 0L,
+        displayName: String = "",
+        userSubjectWeightBefore: Int = 0,
+        roundingMode: AverageRoundingMode = AverageRoundingMode.HALF_UP,
+        fallbackAvgBefore: Double = 0.0,
+        rankProbeBefore: RankProbeInterval? = null,
+        cohortMedianWeight: Int = 0,
+        maxGapDays: Int = MAX_CONTINUOUS_GAP_DAYS
+    ): StudentPriorStateDistribution {
+        val normKey = normalizeSubjectKey(subjectKey)
+        val cleanDateBefore = cleanIsoDate(dateBefore)
+        val subjectSnaps = allSnapshots
+            .filter {
+                it.period == RatingDeltaPeriod.YEAR &&
+                    normalizeSubjectKey(it.subjectKey) == normKey &&
+                    it.dateIso.length == 10 &&
+                    (cleanDateBefore.isBlank() || it.dateIso <= cleanDateBefore)
+            }
+            .sortedBy { it.dateIso }
+        val cohortByDate = if (subjectSnaps.size >= 2) {
+            inferCohortSignalsForSubject(
+                orderedSubjectSnaps = subjectSnaps,
+                priorWeightEstimate = userSubjectWeightBefore,
+                maxGapDays = maxGapDays
+            )
+        } else {
+            emptyMap()
+        }
+        val overallSnapsByPeriod = buildMap<RatingDeltaPeriod, List<ClassmateRatingSnapshot>> {
+            for (p in listOf(RatingDeltaPeriod.MONTH, RatingDeltaPeriod.SEMESTER, RatingDeltaPeriod.YEAR)) {
+                val s = allSnapshots
+                    .filter {
+                        it.period == p &&
+                            normalizeSubjectKey(it.subjectKey) == SUBJECT_KEY_ALL &&
+                            it.dateIso.length == 10 &&
+                            (cleanDateBefore.isBlank() || it.dateIso <= cleanDateBefore)
+                    }
+                    .sortedBy { it.dateIso }
+                if (s.size >= 2) put(p, s)
+            }
+        }
+        return estimateStudentPriorStateInternal(
+            subjectSnaps = subjectSnaps,
+            cohortByDate = cohortByDate,
+            overallSnapsByPeriod = overallSnapsByPeriod,
+            cleanDateBefore = cleanDateBefore,
+            studentKey = studentKey,
+            profileId = profileId,
+            displayName = displayName,
+            userSubjectWeightBefore = userSubjectWeightBefore,
+            roundingMode = roundingMode,
+            fallbackAvgBefore = fallbackAvgBefore,
+            rankProbeBefore = rankProbeBefore,
+            cohortMedianWeight = cohortMedianWeight,
+            maxGapDays = maxGapDays
+        )
+    }
+
+    /**
+     * Пакетная версия [estimateStudentPriorStateOnDate] для всего класса:
+     * однократно фильтрует снимки, когортные сигналы и общий рейтинг, и выполняет
+     * двухпроходную оценку медианы веса когорты, если `userSubjectWeightBefore == 0`.
+     */
+    fun estimateClassPriorStatesOnDate(
+        allSnapshots: List<ClassmateRatingSnapshot>,
+        subjectKey: String,
+        dateBefore: String,
+        students: List<ClassmateRatingSnapshotEntry>,
+        userSubjectWeightBefore: Int = 0,
+        roundingMode: AverageRoundingMode = AverageRoundingMode.HALF_UP,
+        rankProbesBefore: Map<String, RankProbeInterval> = emptyMap(),
+        maxGapDays: Int = MAX_CONTINUOUS_GAP_DAYS
+    ): Map<String, StudentPriorStateDistribution> {
+        if (students.isEmpty()) return emptyMap()
+        val normKey = normalizeSubjectKey(subjectKey)
+        val cleanDateBefore = cleanIsoDate(dateBefore)
+        val subjectSnaps = allSnapshots
+            .filter {
+                it.period == RatingDeltaPeriod.YEAR &&
+                    normalizeSubjectKey(it.subjectKey) == normKey &&
+                    it.dateIso.length == 10 &&
+                    (cleanDateBefore.isBlank() || it.dateIso <= cleanDateBefore)
+            }
+            .sortedBy { it.dateIso }
+        val cohortByDate = if (subjectSnaps.size >= 2) {
+            inferCohortSignalsForSubject(
+                orderedSubjectSnaps = subjectSnaps,
+                priorWeightEstimate = userSubjectWeightBefore,
+                maxGapDays = maxGapDays
+            )
+        } else {
+            emptyMap()
+        }
+        val overallSnapsByPeriod = buildMap<RatingDeltaPeriod, List<ClassmateRatingSnapshot>> {
+            for (p in listOf(RatingDeltaPeriod.MONTH, RatingDeltaPeriod.SEMESTER, RatingDeltaPeriod.YEAR)) {
+                val s = allSnapshots
+                    .filter {
+                        it.period == p &&
+                            normalizeSubjectKey(it.subjectKey) == SUBJECT_KEY_ALL &&
+                            it.dateIso.length == 10 &&
+                            (cleanDateBefore.isBlank() || it.dateIso <= cleanDateBefore)
+                    }
+                    .sortedBy { it.dateIso }
+                if (s.size >= 2) put(p, s)
+            }
+        }
+
+        val firstPass = LinkedHashMap<String, StudentPriorStateDistribution>(students.size * 2)
+        for (entry in students) {
+            val sKey = studentKey(entry)
+            val probe = rankProbesBefore[sKey]
+                ?: rankProbesBefore[sKey.lowercase(Locale.ROOT)]
+            firstPass[sKey] = estimateStudentPriorStateInternal(
+                subjectSnaps = subjectSnaps,
+                cohortByDate = cohortByDate,
+                overallSnapsByPeriod = overallSnapsByPeriod,
+                cleanDateBefore = cleanDateBefore,
+                studentKey = sKey,
+                profileId = entry.profileId,
+                displayName = entry.displayName,
+                userSubjectWeightBefore = userSubjectWeightBefore,
+                roundingMode = roundingMode,
+                fallbackAvgBefore = entry.averageMark,
+                rankProbeBefore = probe,
+                cohortMedianWeight = 0,
+                maxGapDays = maxGapDays
+            )
+        }
+
+        if (userSubjectWeightBefore > 0) return firstPass
+
+        val pinnedWeights = firstPass.values
+            .filter { it.usedHistory && it.exactPinnedWeight != null }
+            .mapNotNull { it.exactPinnedWeight }
+            .sorted()
+        if (pinnedWeights.isEmpty()) return firstPass
+        val cohortMedianW = pinnedWeights[pinnedWeights.size / 2]
+
+        val refined = LinkedHashMap<String, StudentPriorStateDistribution>(students.size * 2)
+        for (entry in students) {
+            val sKey = studentKey(entry)
+            val prev = firstPass[sKey]
+            if (prev != null && prev.exactPinnedWeight != null) {
+                refined[sKey] = prev
+            } else {
+                val probe = rankProbesBefore[sKey]
+                    ?: rankProbesBefore[sKey.lowercase(Locale.ROOT)]
+                refined[sKey] = estimateStudentPriorStateInternal(
+                    subjectSnaps = subjectSnaps,
+                    cohortByDate = cohortByDate,
+                    overallSnapsByPeriod = overallSnapsByPeriod,
+                    cleanDateBefore = cleanDateBefore,
+                    studentKey = sKey,
+                    profileId = entry.profileId,
+                    displayName = entry.displayName,
+                    userSubjectWeightBefore = 0,
+                    roundingMode = roundingMode,
+                    fallbackAvgBefore = entry.averageMark,
+                    rankProbeBefore = probe,
+                    cohortMedianWeight = cohortMedianW,
+                    maxGapDays = maxGapDays
+                )
+            }
+        }
+        return refined
+    }
+
+    private data class TwoMarkDeltaSpec(
+        val dS: Int,
+        val dW: Int,
+        val extraPenalty: Double
+    )
+
+    private class RawPriorScoredState(
+        val s: Int,
+        val w: Int,
+        val energy: Double,
+        val pathPen: Double
+    )
+
+    private val precomputedTwoMarkDeltas: List<TwoMarkDeltaSpec> by lazy {
+        val best = LinkedHashMap<Pair<Int, Int>, Double>()
+        for (m1 in 5 downTo 2) {
+            for (w1 in 1..3) {
+                for (m2 in m1 downTo 2) {
+                    for (w2 in 1..3) {
+                        if (m2 == m1 && w2 > w1) continue
+                        val dS = m1 * w1 + m2 * w2
+                        val dW = w1 + w2
+                        val pen = (dW - 2) * 0.12
+                        val key = dS to dW
+                        val prev = best[key]
+                        if (prev == null || pen < prev) best[key] = pen
+                    }
+                }
+            }
+        }
+        best.entries.map { (k, pen) -> TwoMarkDeltaSpec(k.first, k.second, pen) }
+    }
+
+    private fun estimateStudentPriorStateInternal(
+        subjectSnaps: List<ClassmateRatingSnapshot>,
+        cohortByDate: Map<String, CohortDaySignal>,
+        overallSnapsByPeriod: Map<RatingDeltaPeriod, List<ClassmateRatingSnapshot>>,
+        cleanDateBefore: String,
+        studentKey: String,
+        profileId: Long,
+        displayName: String,
+        userSubjectWeightBefore: Int,
+        roundingMode: AverageRoundingMode,
+        fallbackAvgBefore: Double,
+        rankProbeBefore: RankProbeInterval?,
+        cohortMedianWeight: Int,
+        maxGapDays: Int
+    ): StudentPriorStateDistribution {
+        val rawPoints = ArrayList<DatedRatingPoint>(subjectSnaps.size + 1)
+        var sawZeroBeforePositive = false
+        var lastZeroDate = ""
+
+        for (snap in subjectSnaps) {
+            val e = findMatchingEntry(snap.entries, studentKey, profileId, displayName) ?: continue
+            if (!e.averageMark.isFinite()) continue
+            if (e.averageMark in 1.95..5.05) {
+                rawPoints.add(
+                    DatedRatingPoint(
+                        dateIso = snap.dateIso,
+                        averageMark = round2(e.averageMark, roundingMode),
+                        rankPlace = e.rankPlace.coerceAtLeast(0)
+                    )
+                )
+            } else if (e.averageMark >= 0.0 && e.averageMark < 1.95 && rawPoints.isEmpty()) {
+                sawZeroBeforePositive = true
+                lastZeroDate = snap.dateIso
+            }
+        }
+
+        val validFallback = fallbackAvgBefore.isFinite() && fallbackAvgBefore in 1.95..5.05
+        val roundedFallback = if (validFallback) round2(fallbackAvgBefore, roundingMode) else 0.0
+        if (validFallback) {
+            val last = rawPoints.lastOrNull()
+            if (last == null || (cleanDateBefore.length == 10 && last.dateIso < cleanDateBefore)) {
+                rawPoints.add(DatedRatingPoint(cleanDateBefore, roundedFallback, 0))
+            } else if (cleanDateBefore.length == 10 && last.dateIso == cleanDateBefore &&
+                abs(last.averageMark - roundedFallback) >= 1e-6
+            ) {
+                rawPoints[rawPoints.lastIndex] = last.copy(averageMark = roundedFallback)
+            }
+        }
+
+        if (rawPoints.isEmpty()) {
+            return StudentPriorStateDistribution(
+                studentKey = studentKey,
+                dateBefore = cleanDateBefore,
+                avgBefore = 0.0,
+                states = emptyList(),
+                historyDaysUsed = 0,
+                transitionsUsed = 0,
+                exactPinnedWeight = null,
+                modalWeight = userSubjectWeightBefore.takeIf { it > 0 } ?: 8,
+                minWeight = 0,
+                maxWeight = 0,
+                usedHistory = false
+            )
+        }
+
+        val segments = splitContinuousSegments(rawPoints, maxGapDays = maxGapDays)
+        val activeSeg = segments.lastOrNull()?.points.orEmpty()
+        if (activeSeg.isEmpty()) {
+            return StudentPriorStateDistribution(
+                studentKey = studentKey,
+                dateBefore = cleanDateBefore,
+                avgBefore = roundedFallback,
+                states = emptyList(),
+                historyDaysUsed = 0,
+                transitionsUsed = 0,
+                exactPinnedWeight = null,
+                modalWeight = userSubjectWeightBefore.takeIf { it > 0 } ?: 8,
+                minWeight = 0,
+                maxWeight = 0,
+                usedHistory = false
+            )
+        }
+
+        val finalPoint = activeSeg.last()
+        val finalAvg = round2(finalPoint.averageMark, roundingMode)
+        val finalScaled = scaled100(finalAvg, roundingMode)
+
+        // Собираем даты, когда у ученика менялся Overall (для детектирования нейтральных оценок)
+        val overallChangedDates = HashSet<String>()
+        if (activeSeg.size >= 2) {
+            val segStart = activeSeg.first().dateIso
+            val segEnd = activeSeg.last().dateIso
+            for (ovSnaps in overallSnapsByPeriod.values) {
+                var prevAvg: Double? = null
+                var prevDate = ""
+                for (snap in ovSnaps) {
+                    if (snap.dateIso < segStart || snap.dateIso > segEnd) continue
+                    val e = findMatchingEntry(snap.entries, studentKey, profileId, displayName) ?: continue
+                    if (!e.averageMark.isFinite() || e.averageMark < 1.95) continue
+                    val cur = round2(e.averageMark, roundingMode)
+                    if (prevAvg != null && daysBetweenIso(prevDate, snap.dateIso) <= maxGapDays &&
+                        abs(cur - prevAvg) >= DELTA_EPS
+                    ) {
+                        overallChangedDates.add(snap.dateIso)
+                    }
+                    prevAvg = cur
+                    prevDate = snap.dateIso
+                }
+            }
+        }
+
+        val anchorW = when {
+            userSubjectWeightBefore > 0 -> userSubjectWeightBefore
+            cohortMedianWeight > 0 -> cohortMedianWeight
+            else -> 0
+        }
+        val maxW = when {
+            anchorW > 0 -> maxOf(55, (anchorW * 2.2).toInt()).coerceAtMost(150)
+            else -> 60
+        }
+        val startsFromZero = sawZeroBeforePositive &&
+            segments.size == 1 &&
+            (lastZeroDate.length != 10 || activeSeg.first().dateIso.length != 10 ||
+                daysBetweenIso(lastZeroDate, activeSeg.first().dateIso) <= maxGapDays)
+
+        // Инициализация Forward-DP на t = 0
+        val initScaled = scaled100(activeSeg.first().averageMark, roundingMode)
+        var dp = HashMap<Long, Double>()
+        fun packState(s: Int, w: Int): Long = (w.toLong() shl 20) or (s.toLong() and 0xFFFFFL)
+        fun unpackW(key: Long): Int = (key ushr 20).toInt()
+        fun unpackS(key: Long): Int = (key and 0xFFFFFL).toInt()
+        fun offerState(map: HashMap<Long, Double>, s: Int, w: Int, cost: Double) {
+            val k = packState(s, w)
+            val prev = map[k]
+            if (prev == null || cost < prev) map[k] = cost
+        }
+
+        if (startsFromZero) {
+            // Первый положительный день после нуля: 1 или 2 оценки
+            for (m in 2..5) {
+                for (w in 1..3) {
+                    if (matchesLatticeExact(m * w, w, initScaled, roundingMode)) {
+                        offerState(dp, m * w, w, (w - 1) * 0.10)
+                    }
+                }
+            }
+            for (spec in precomputedTwoMarkDeltas) {
+                if (spec.dW <= maxW && matchesLatticeExact(spec.dS, spec.dW, initScaled, roundingMode)) {
+                    offerState(dp, spec.dS, spec.dW, 1.35 + spec.extraPenalty)
+                }
+            }
+        }
+        if (dp.isEmpty()) {
+            val initPairs = findRationalLatticePairs(activeSeg.first().averageMark, 1..maxW, roundingMode)
+            for ((w, s) in initPairs) {
+                offerState(dp, s, w, 0.0)
+            }
+        }
+
+        var transitionsUsed = 0
+        val maxBeamStates = 360
+
+        for (t in 1 until activeSeg.size) {
+            val prevPt = activeSeg[t - 1]
+            val currPt = activeSeg[t]
+            val prevScaled = scaled100(prevPt.averageMark, roundingMode)
+            val currScaled = scaled100(currPt.averageMark, roundingMode)
+            val gapDays = if (prevPt.dateIso.length == 10 && currPt.dateIso.length == 10) {
+                daysBetweenIso(prevPt.dateIso, currPt.dateIso).coerceAtLeast(1)
+            } else {
+                1
+            }
+            val cohortSig = cohortByDate[currPt.dateIso]
+            val cohortFrac = cohortSig?.changedFraction ?: 0.0
+            val domW = cohortSig?.dominantWeight ?: 0
+            val ovChanged = currPt.dateIso in overallChangedDates
+
+            if (currScaled == prevScaled) {
+                // Плоский день: без изменений + опционально нейтральная оценка при массовом скачке класса или сдвиге Overall
+                if (cohortFrac >= 0.25 || ovChanged) {
+                    val nextDp = HashMap<Long, Double>(dp.size * 2)
+                    val stayCost = if (ovChanged) 0.22 else 0.0
+                    val neutralBase = if (ovChanged) 0.42 else 0.70
+                    for ((k, pen) in dp) {
+                        val s = unpackS(k)
+                        val w = unpackW(k)
+                        offerState(nextDp, s, w, pen + stayCost)
+                        for (m in 2..5) {
+                            for (dw in 1..3) {
+                                val w2 = w + dw
+                                if (w2 > maxW) continue
+                                val s2 = s + m * dw
+                                if (matchesLatticeExact(s2, w2, currScaled, roundingMode)) {
+                                    val wPen = if (domW > 0 && dw == domW) 0.0 else (dw - 1) * 0.14
+                                    offerState(nextDp, s2, w2, pen + neutralBase + wPen)
+                                }
+                            }
+                        }
+                    }
+                    dp = prunePriorDp(nextDp, maxBeamStates)
+                }
+                continue
+            }
+
+            transitionsUsed++
+            val nextDp = HashMap<Long, Double>(dp.size * 3)
+            val twoMarkBase = if (gapDays >= 2) 1.30 else 2.20
+
+            for ((k, pen) in dp) {
+                val s = unpackS(k)
+                val w = unpackW(k)
+
+                // 1) Однооценочные переходы (w ∈ 1..3, плюс 4..5 с доп. штрафом)
+                for (m in 2..5) {
+                    for (dw in 1..5) {
+                        val w2 = w + dw
+                        if (w2 > maxW) continue
+                        val s2 = s + m * dw
+                        if (matchesLatticeExact(s2, w2, currScaled, roundingMode)) {
+                            val stepPen = when {
+                                dw == 1 -> 0.0
+                                dw == 2 && domW == 2 -> 0.08
+                                dw == 3 && domW == 3 -> 0.20
+                                else -> markWeightPriorCost(dw, isInitialDay = false)
+                            }
+                            offerState(nextDp, s2, w2, pen + stepPen)
+                        }
+                    }
+                }
+
+                // 2) Двухоценочные переходы за один день (или выходной gap)
+                for (spec in precomputedTwoMarkDeltas) {
+                    val w2 = w + spec.dW
+                    if (w2 > maxW) continue
+                    val s2 = s + spec.dS
+                    if (matchesLatticeExact(s2, w2, currScaled, roundingMode)) {
+                        offerState(nextDp, s2, w2, pen + twoMarkBase + spec.extraPenalty)
+                    }
+                }
+            }
+
+            if (nextDp.isEmpty()) {
+                // 3) Фолбэк: исправление старой оценки / удаление точки
+                for ((k, pen) in dp) {
+                    val s = unpackS(k)
+                    val w = unpackW(k)
+                    for (dS in -6..6) {
+                        if (dS == 0) continue
+                        val s2 = s + dS
+                        if (matchesLatticeExact(s2, w, currScaled, roundingMode)) {
+                            offerState(nextDp, s2, w, pen + 2.80 + abs(dS) * 0.12)
+                        }
+                    }
+                    for (mDel in 2..5) {
+                        for (wDel in 1..3) {
+                            val w2 = w - wDel
+                            if (w2 < 1) continue
+                            val s2 = s - mDel * wDel
+                            if (matchesLatticeExact(s2, w2, currScaled, roundingMode)) {
+                                offerState(nextDp, s2, w2, pen + 3.00)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (nextDp.isEmpty()) {
+                // 4) Мягкий сброс решётки (невозможный скачок / смена четверти)
+                val resetPairs = findRationalLatticePairs(currPt.averageMark, 1..maxW, roundingMode)
+                for ((w, s) in resetPairs) {
+                    offerState(nextDp, s, w, 4.0)
+                }
+            }
+
+            dp = prunePriorDp(nextDp, maxBeamStates)
+        }
+
+        // Вычисляем энергии и апостериорные вероятности на dateBefore
+        if (dp.isEmpty()) {
+            val fallbackPairs = findRationalLatticePairs(finalAvg, 1..maxW, roundingMode)
+            for ((w, s) in fallbackPairs) {
+                offerState(dp, s, w, 0.0)
+            }
+        }
+
+        val scored = ArrayList<RawPriorScoredState>(dp.size)
+        val hasTightProbe = rankProbeBefore?.tightenedByUser == true
+        for ((k, pathPen) in dp) {
+            val s = unpackS(k)
+            val w = unpackW(k)
+            if (!matchesLatticeExact(s, w, finalScaled, roundingMode)) continue
+            val exactAvg = s.toDouble() / w.toDouble()
+            val residPen = 15.0 * abs(exactAvg - finalAvg)
+            val probePen = if (hasTightProbe && !rankProbeBefore!!.contains(exactAvg)) 3.80 else 0.0
+
+            val weightPrior = if (anchorW > 0) {
+                val strength = if (userSubjectWeightBefore > 0) 0.55 else 0.35
+                val sigma = maxOf(2.5, anchorW * 0.25)
+                val z = abs(w - anchorW).toDouble() / sigma
+                if (z <= 2.0) strength * 0.5 * z * z else strength * (2.0 * z - 2.0)
+            } else if (transitionsUsed >= 1) {
+                0.03 * abs(w - 9).toDouble()
+            } else {
+                0.045 * abs(w - 8).toDouble()
+            }
+
+            scored.add(RawPriorScoredState(s = s, w = w, energy = pathPen + weightPrior + residPen + probePen, pathPen = pathPen))
+        }
+
+        if (scored.isEmpty()) {
+            return StudentPriorStateDistribution(
+                studentKey = studentKey,
+                dateBefore = cleanDateBefore,
+                avgBefore = finalAvg,
+                states = emptyList(),
+                historyDaysUsed = activeSeg.size,
+                transitionsUsed = transitionsUsed,
+                exactPinnedWeight = null,
+                modalWeight = anchorW.takeIf { it > 0 } ?: 8,
+                minWeight = 0,
+                maxWeight = 0,
+                usedHistory = transitionsUsed > 0
+            )
+        }
+
+        val minEnergy = scored.minOf { it.energy }
+        var sumExp = 0.0
+        val unnorm = DoubleArray(scored.size) { idx ->
+            val v = exp(-(scored[idx].energy - minEnergy).coerceAtMost(40.0))
+            sumExp += v
+            v
+        }
+        val safeZ = sumExp.coerceAtLeast(1e-12)
+
+        val kept = scored.indices
+            .map { idx ->
+                val p = unnorm[idx] / safeZ
+                Triple(scored[idx], p, idx)
+            }
+            .filter { it.second >= 1e-4 }
+            .sortedByDescending { it.second }
+            .take(48)
+
+        val keptSum = kept.sumOf { it.second }.coerceAtLeast(1e-12)
+        val priorStates = kept.map { (st, rawP, _) ->
+            val p = (rawP / keptSum).coerceIn(1e-9, 1.0)
+            PriorRationalState(
+                sum = st.s,
+                weight = st.w,
+                probability = p,
+                negLogPrior = (-ln(p)).coerceAtLeast(0.0),
+                pathPenalty = st.pathPen
+            )
+        }
+
+        val massByW = LinkedHashMap<Int, Double>()
+        for (st in priorStates) {
+            massByW[st.weight] = (massByW[st.weight] ?: 0.0) + st.probability
+        }
+        val bestWEntry = massByW.maxByOrNull { it.value }
+        val modalW = bestWEntry?.key ?: priorStates.first().weight
+        val significantWeights = priorStates.filter { it.probability >= 0.05 }.map { it.weight }.distinct()
+        val pinnedW = if ((bestWEntry?.value ?: 0.0) >= 0.82 || significantWeights.size == 1) {
+            modalW
+        } else {
+            null
+        }
+
+        return StudentPriorStateDistribution(
+            studentKey = studentKey,
+            dateBefore = cleanDateBefore,
+            avgBefore = finalAvg,
+            states = priorStates,
+            historyDaysUsed = activeSeg.size,
+            transitionsUsed = transitionsUsed,
+            exactPinnedWeight = pinnedW,
+            modalWeight = modalW,
+            minWeight = priorStates.minOf { it.weight },
+            maxWeight = priorStates.maxOf { it.weight },
+            usedHistory = transitionsUsed > 0 || startsFromZero
+        )
+    }
+
+    private fun prunePriorDp(
+        map: HashMap<Long, Double>,
+        maxSize: Int
+    ): HashMap<Long, Double> {
+        if (map.size <= maxSize) return map
+        val sorted = map.entries.sortedBy { it.value }.take(maxSize)
+        val out = HashMap<Long, Double>(sorted.size * 2)
+        for ((k, v) in sorted) out[k] = v
+        return out
+    }
 
     /**
      * Находит все целочисленные пары `(N, S)` такие, что `N ∈ range`, `S ∈ [2N..5N]`
@@ -6404,6 +7072,8 @@ object ClassmateRatingDeltaStore {
     ): Int {
         val exact = entries.indexOfFirst { studentKey(it) == studentKey }
         if (exact >= 0) return exact
+        val ciKey = entries.indexOfFirst { studentKey(it).equals(studentKey, ignoreCase = true) }
+        if (ciKey >= 0) return ciKey
         if (profileId > 0L) {
             val byProfile = entries.indexOfFirst { it.profileId == profileId }
             if (byProfile >= 0) return byProfile
@@ -11808,6 +12478,7 @@ object ClassmateRatingDeltaStore {
         displayName: String
     ): ClassmateRatingSnapshotEntry? {
         return entries.firstOrNull { studentKey(it) == studentKey }
+            ?: entries.firstOrNull { studentKey(it).equals(studentKey, ignoreCase = true) }
             ?: if (profileId > 0L) entries.firstOrNull { it.profileId == profileId } else null
             ?: if (displayName.isNotBlank()) {
                 entries.firstOrNull { it.displayName.equals(displayName.trim(), ignoreCase = true) }

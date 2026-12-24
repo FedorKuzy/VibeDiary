@@ -43,10 +43,12 @@ class MeshScheduleWidgetProvider : AppWidgetProvider() {
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
         if (intent.action == ACTION_REFRESH_WIDGET) {
-            val mgr = AppWidgetManager.getInstance(context)
-            val ids = mgr.getAppWidgetIds(ComponentName(context, MeshScheduleWidgetProvider::class.java))
-            if (ids.isNotEmpty()) {
-                onUpdate(context, mgr, ids)
+            runCatching {
+                val mgr = AppWidgetManager.getInstance(context)
+                val ids = mgr.getAppWidgetIds(ComponentName(context, MeshScheduleWidgetProvider::class.java))
+                if (ids.isNotEmpty()) {
+                    onUpdate(context, mgr, ids)
+                }
             }
         }
     }
@@ -64,7 +66,8 @@ class MeshScheduleWidgetProvider : AppWidgetProvider() {
                 weekSchedule = sessionManager.cachedWeekSchedule.orEmpty(),
                 summaries = sessionManager.cachedSubjectSummaries.orEmpty(),
                 homeworks = sessionManager.cachedHomeworkList.orEmpty(),
-                showWeightedGpa = sessionManager.showWeightedGpa
+                showWeightedGpa = sessionManager.showWeightedGpa,
+                studyPeriodMode = sessionManager.studyPeriodMode
             )
         }.getOrElse {
             MeshWidgetSnapshot(
@@ -109,35 +112,37 @@ class MeshScheduleWidgetProvider : AppWidgetProvider() {
         )
 
         for (appWidgetId in appWidgetIds) {
-            val views = RemoteViews(context.packageName, R.layout.widget_mesh_schedule)
-            views.setOnClickPendingIntent(R.id.widget_root, openPendingIntent)
-            views.setOnClickPendingIntent(R.id.widget_footer_hw, openHwPendingIntent)
-            views.setOnClickPendingIntent(R.id.widget_refresh_btn, refreshPendingIntent)
-            views.setTextViewText(R.id.widget_day_badge, snapshot.dayLabel)
-            views.setTextViewText(R.id.widget_stats_badge, snapshot.statsBadge)
-            views.setTextViewText(R.id.widget_footer_hw, snapshot.footerHw)
+            runCatching {
+                val views = RemoteViews(context.packageName, R.layout.widget_mesh_schedule)
+                views.setOnClickPendingIntent(R.id.widget_root, openPendingIntent)
+                views.setOnClickPendingIntent(R.id.widget_footer_hw, openHwPendingIntent)
+                views.setOnClickPendingIntent(R.id.widget_refresh_btn, refreshPendingIntent)
+                views.setTextViewText(R.id.widget_day_badge, snapshot.dayLabel)
+                views.setTextViewText(R.id.widget_stats_badge, snapshot.statsBadge)
+                views.setTextViewText(R.id.widget_footer_hw, snapshot.footerHw)
 
-            if (snapshot.rows.isEmpty()) {
-                views.setViewVisibility(R.id.widget_empty_text, View.VISIBLE)
-                views.setTextViewText(R.id.widget_empty_text, snapshot.emptyMessage)
-            } else {
-                views.setViewVisibility(R.id.widget_empty_text, View.GONE)
-            }
-
-            ROW_IDS.forEachIndexed { idx, rowIds ->
-                val item = snapshot.rows.getOrNull(idx)
-                if (item != null) {
-                    views.setViewVisibility(rowIds.containerId, View.VISIBLE)
-                    views.setTextViewText(rowIds.numId, item.numberText)
-                    views.setTextViewText(rowIds.subjectId, item.subject)
-                    views.setTextViewText(rowIds.metaId, item.meta)
-                    views.setTextViewText(rowIds.timeId, item.timeRange)
+                if (snapshot.rows.isEmpty()) {
+                    views.setViewVisibility(R.id.widget_empty_text, View.VISIBLE)
+                    views.setTextViewText(R.id.widget_empty_text, snapshot.emptyMessage)
                 } else {
-                    views.setViewVisibility(rowIds.containerId, View.GONE)
+                    views.setViewVisibility(R.id.widget_empty_text, View.GONE)
                 }
-            }
 
-            appWidgetManager.updateAppWidget(appWidgetId, views)
+                ROW_IDS.forEachIndexed { idx, rowIds ->
+                    val item = snapshot.rows.getOrNull(idx)
+                    if (item != null) {
+                        views.setViewVisibility(rowIds.containerId, View.VISIBLE)
+                        views.setTextViewText(rowIds.numId, item.numberText)
+                        views.setTextViewText(rowIds.subjectId, item.subject)
+                        views.setTextViewText(rowIds.metaId, item.meta)
+                        views.setTextViewText(rowIds.timeId, item.timeRange)
+                    } else {
+                        views.setViewVisibility(rowIds.containerId, View.GONE)
+                    }
+                }
+
+                appWidgetManager.updateAppWidget(appWidgetId, views)
+            }
         }
     }
 
@@ -182,15 +187,24 @@ class MeshScheduleWidgetProvider : AppWidgetProvider() {
             homeworks: List<HomeworkItem>,
             showWeightedGpa: Boolean,
             nowDate: LocalDate = LocalDate.now(),
-            nowTime: LocalTime = LocalTime.now()
+            nowTime: LocalTime = LocalTime.now(),
+            studyPeriodMode: String = "AUTO"
         ): MeshWidgetSnapshot {
             val todayStr = nowDate.toString()
             val tomorrowDate = nowDate.plusDays(1)
             val tomorrowStr = tomorrowDate.toString()
 
-            val effectiveToday = (weekSchedule[todayStr]?.takeIf { it.isNotEmpty() } ?: todayLessons)
+            val freshTodayFallback = todayLessons.filter { lesson ->
+                val d = ru.mesh.expressive.util.MarksChangeLogStore.normalizeIsoDate(lesson.date)
+                lesson.date.isBlank() || d == todayStr
+            }
+            val freshTomorrowFallback = tomorrowLessons.filter { lesson ->
+                val d = ru.mesh.expressive.util.MarksChangeLogStore.normalizeIsoDate(lesson.date)
+                lesson.date.isBlank() || d == tomorrowStr
+            }
+            val effectiveToday = (weekSchedule[todayStr]?.takeIf { it.isNotEmpty() } ?: freshTodayFallback)
                 .sortedBy { it.lessonNumber }
-            val effectiveTomorrow = (weekSchedule[tomorrowStr]?.takeIf { it.isNotEmpty() } ?: tomorrowLessons)
+            val effectiveTomorrow = (weekSchedule[tomorrowStr]?.takeIf { it.isNotEmpty() } ?: freshTomorrowFallback)
                 .sortedBy { it.lessonNumber }
 
             val currentHm = String.format(Locale.US, "%02d:%02d", nowTime.hour, nowTime.minute)
@@ -214,7 +228,7 @@ class MeshScheduleWidgetProvider : AppWidgetProvider() {
                     val lessons = weekSchedule[futureDate.toString()].orEmpty().sortedBy { it.lessonNumber }
                     if (lessons.isNotEmpty()) {
                         selectedLessons = lessons
-                        targetLabel = futureDate.format(DateTimeFormatter.ofPattern("EE, d MMM", Locale("ru")))
+                        targetLabel = futureDate.format(DateTimeFormatter.ofPattern("EE, d MMM", Locale.forLanguageTag("ru")))
                         break
                     }
                 }
@@ -229,7 +243,8 @@ class MeshScheduleWidgetProvider : AppWidgetProvider() {
                 val metaParts = mutableListOf<String>()
                 if (lesson.isCanceled) metaParts.add("Отменён")
                 if (lesson.isReplaced) metaParts.add("Замена")
-                if (lesson.room.isNotBlank()) metaParts.add("каб. ${lesson.room}")
+                val cleanRoom = ru.mesh.expressive.util.ScheduleChangeDetector.normalizeRoomLabel(lesson.room)
+                if (cleanRoom.isNotBlank()) metaParts.add("каб. $cleanRoom")
                 if (!lesson.homework.isNullOrBlank()) metaParts.add("ДЗ")
                 val teacherShort = ru.mesh.expressive.util.ProfileNameFormatter.formatTeacherNamePatronymic(lesson.teacherName)
                 if (teacherShort.isNotBlank()) metaParts.add(teacherShort)
@@ -261,7 +276,9 @@ class MeshScheduleWidgetProvider : AppWidgetProvider() {
                 else -> "Невыполнено ДЗ: ${pendingHw.size}"
             }
 
-            val activeGpas = summaries.map { it.getCurrentPeriodAverage(showWeightedGpa, todayStr) }.filter { it > 0.0 }
+            val activeGpas = summaries
+                .map { it.getCurrentPeriodAverage(showWeightedGpa, todayStr, periodMode = studyPeriodMode) }
+                .filter { it > 0.0 }
             val overallGpa = if (activeGpas.isNotEmpty()) activeGpas.average() else 0.0
             val statsBadge = if (overallGpa > 0.0) {
                 String.format(Locale.US, "%.2f • ДЗ %d", overallGpa, pendingHw.size)
@@ -283,8 +300,12 @@ class MeshScheduleWidgetProvider : AppWidgetProvider() {
         }
 
         private fun normalizeHm(raw: String): String {
-            val clean = raw.trim().take(5)
-            return if (clean.length == 5 && clean[2] == ':') clean else ""
+            val trimmed = raw.trim()
+            val match = Regex("""^(\d{1,2}):(\d{2})""").find(trimmed) ?: return ""
+            val h = match.groupValues[1].toIntOrNull() ?: return ""
+            val m = match.groupValues[2].toIntOrNull() ?: return ""
+            if (h !in 0..23 || m !in 0..59) return ""
+            return String.format(Locale.US, "%02d:%02d", h, m)
         }
     }
 }

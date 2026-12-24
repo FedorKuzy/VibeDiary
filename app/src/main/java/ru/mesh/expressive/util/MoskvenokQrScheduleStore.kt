@@ -136,7 +136,12 @@ object MoskvenokQrSchoolGate {
         val todayIso = isoOf(cal)
         val lessonsForToday = todayLessons.filter { lesson ->
             val normalized = normalizeIsoDate(lesson.date)
-            lesson.date.isBlank() || normalized == todayIso
+            if (lesson.date.isBlank()) {
+                val beginUtc = lesson.beginUtcMs
+                beginUtc == null || MoskvenokQrScheduleStore.formatEpochIsoDate(beginUtc) == todayIso
+            } else {
+                normalized == todayIso
+            }
         }
         val excludeExtra = settings.moskvenokExcludeExtraLessons
         val mainLessons = lessonsForToday.filter { lesson ->
@@ -743,9 +748,15 @@ object MoskvenokQrScheduleStore {
             upcomingLessonsByDate = upcomingLessonsByDate,
         )
 
+        val normalizedTodayIso = normalizeLessonDateIso(todayIso) ?: todayIso
         val todayKnownHasLessons = todayLessons.any { lesson ->
             val d = lesson.date.trim()
-            d.isBlank() || normalizeLessonDateIso(d) == (normalizeLessonDateIso(todayIso) ?: todayIso)
+            if (d.isBlank()) {
+                val beginUtc = lesson.beginUtcMs
+                beginUtc == null || formatEpochIsoDate(beginUtc) == normalizedTodayIso
+            } else {
+                normalizeLessonDateIso(d) == normalizedTodayIso
+            }
         }
         val baseTriggers = if (lessonTriggers.isNotEmpty()) {
             lessonTriggers
@@ -1117,6 +1128,7 @@ object MoskvenokQrScheduleStore {
         if (hour !in 0..23 || minute !in 0..59 || second !in 0..59) return null
 
         return Calendar.getInstance().apply {
+            clear()
             set(Calendar.YEAR, year)
             set(Calendar.MONTH, month - 1)
             set(Calendar.DAY_OF_MONTH, day)
@@ -1173,19 +1185,24 @@ object MoskvenokQrScheduleStore {
         triggerAtMillis: Long,
         pendingIntent: PendingIntent
     ) {
-        runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                if (alarmManager.canScheduleExactAlarms()) {
-                    alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
-                } else {
-                    alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
-                }
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        val canExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            runCatching { alarmManager.canScheduleExactAlarms() }.getOrDefault(false)
+        } else {
+            true
+        }
+        try {
+            if (canExact) {
                 alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
             } else {
-                alarmManager.setExact(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
+                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
             }
-        }.onFailure {
+        } catch (se: SecurityException) {
+            Log.w("MoskvenokQrSchedule", "Exact alarm denied, falling back to inexact: ${se.message}")
+            runCatching {
+                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
+            }
+        } catch (t: Throwable) {
+            Log.w("MoskvenokQrSchedule", "Exact alarm failed, falling back to inexact: ${t.message}")
             runCatching {
                 alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
             }
@@ -1228,11 +1245,22 @@ object MoskvenokQrScheduleStore {
 class MoskvenokQrPreFetchReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         val appCtx = context.applicationContext
+        runCatching {
+            handleReceive(appCtx, intent)
+        }.onFailure { err ->
+            Log.w("MoskvenokPreFetch", "onReceive failed safely: ${err.message}")
+        }
+    }
+
+    private fun handleReceive(appCtx: Context, intent: Intent?) {
         val action = intent?.action
+        val isExactAlarmPermChanged = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            action == AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED
         if (action == Intent.ACTION_BOOT_COMPLETED ||
             action == Intent.ACTION_TIME_CHANGED ||
             action == Intent.ACTION_TIMEZONE_CHANGED ||
-            action == Intent.ACTION_MY_PACKAGE_REPLACED
+            action == Intent.ACTION_MY_PACKAGE_REPLACED ||
+            isExactAlarmPermChanged
         ) {
             MoskvenokQrScheduleStore.schedulePreFetchAlarms(appCtx)
             MoskvenokQrScheduleStore.scheduleLessonPreFetchAlarms(appCtx, allowImmediateCatchUp = true)

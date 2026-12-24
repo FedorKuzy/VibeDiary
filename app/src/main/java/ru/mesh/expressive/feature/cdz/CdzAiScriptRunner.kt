@@ -602,7 +602,7 @@ private fun parseEntriesFromJsonArray(arr: JSONArray): List<Pair<Int, Any?>> {
 
 private fun parseScriptEntries(jsonText: String, depth: Int = 0): List<Pair<Int, Any?>>? {
     if (depth > 3) return null
-    val trimmed = jsonText.trim()
+    val trimmed = CdzHumanTimingHelper.sanitizeRelaxedJson(jsonText).trim()
     val items = mutableListOf<Pair<Int, Any?>>()
 
     if (trimmed.startsWith("[")) {
@@ -775,7 +775,7 @@ private fun findBalancedJsonCandidates(raw: String): List<Pair<Int, String>> {
         }
         val end = findBalancedJsonEnd(raw, pos)
         if (end != null) {
-            val slice = raw.substring(pos, end + 1)
+            val slice = CdzHumanTimingHelper.sanitizeRelaxedJson(raw.substring(pos, end + 1))
             val isValidJson = if (ch == '{') {
                 runCatching { JSONObject(slice) }.isSuccess
             } else {
@@ -842,7 +842,7 @@ private fun convertTaskAnswer(
                 .put("id", opt.id) to null
         }
         task.type == "answer/multiple" -> {
-            val arr = toItemList(raw)
+            val arr = toItemList(raw, options)
             val ids = arr.mapNotNull { resolveOption(it, options)?.id }.distinct()
             if (ids.isEmpty()) {
                 return null to "Задание $taskNum: ни один из вариантов не распознан"
@@ -861,8 +861,14 @@ private fun convertTaskAnswer(
         }
         task.type == "answer/number" -> {
             val parsedNum = parseFlexibleNumber(rawToString(raw))
+                ?.takeIf { it.isFinite() }
                 ?: return null to "Задание $taskNum: '${rawToString(raw).trim()}' не является числом"
-            val outNum: Any = if (parsedNum % 1.0 == 0.0) parsedNum.toLong() else parsedNum
+            val outNum: Any = when {
+                parsedNum == 0.0 -> 0L
+                parsedNum % 1.0 == 0.0 && parsedNum >= Long.MIN_VALUE.toDouble() && parsedNum <= Long.MAX_VALUE.toDouble() ->
+                    parsedNum.toLong()
+                else -> parsedNum
+            }
             JSONObject()
                 .put("@answer_type", task.type)
                 .put("number", JSONArray().put(outNum)) to null
@@ -877,7 +883,7 @@ private fun convertTaskAnswer(
         task.type == "answer/string" -> {
             val text = when (raw) {
                 is JSONArray -> (0 until raw.length()).firstNotNullOfOrNull {
-                    raw.opt(it)?.toString()?.trim()?.takeIf { s -> s.isNotEmpty() }
+                    rawToString(raw.opt(it)).trim().takeIf { s -> s.isNotEmpty() }
                 }
                 else -> rawToString(raw).trim().takeIf { it.isNotEmpty() }
             } ?: return null to "Задание $taskNum: пустой строковый ответ"
@@ -889,9 +895,30 @@ private fun convertTaskAnswer(
         task.type == "answer/string/multiple" -> {
             val strings = when (raw) {
                 is JSONArray -> (0 until raw.length()).mapNotNull {
-                    raw.opt(it)?.toString()?.trim()?.takeIf { s -> s.isNotEmpty() }
+                    rawToString(raw.opt(it)).trim().takeIf { s -> s.isNotEmpty() }
                 }
-                else -> listOfNotNull(rawToString(raw).trim().takeIf { it.isNotEmpty() })
+                is JSONObject -> {
+                    val keyed = mutableListOf<Pair<Int?, String>>()
+                    val ks = raw.keys()
+                    while (ks.hasNext()) {
+                        val k = ks.next()
+                        val v = rawToString(raw.opt(k)).trim()
+                        if (v.isNotEmpty()) keyed += k.trim().toIntOrNull() to v
+                    }
+                    if (keyed.all { it.first != null }) {
+                        keyed.sortedBy { it.first }.map { it.second }
+                    } else {
+                        keyed.map { it.second }
+                    }
+                }
+                else -> {
+                    val text = rawToString(raw).trim()
+                    if (text.contains(';') || text.contains('\n')) {
+                        text.split(Regex("[;\n]+")).map { it.trim() }.filter { it.isNotEmpty() }
+                    } else {
+                        listOfNotNull(text.takeIf { it.isNotEmpty() })
+                    }
+                }
             }
             if (strings.isEmpty()) return null to "Задание $taskNum: пустой строковый ответ"
             val answersArr = JSONArray()
@@ -911,7 +938,7 @@ private fun convertTaskAnswer(
                 .put("with_order", false) to null
         }
         task.type == "answer/order" -> {
-            val items = toItemList(raw)
+            val items = toItemList(raw, options)
             val resolved = items.mapNotNull { resolveOption(it, options)?.id }.distinct().toMutableList()
             if (resolved.isEmpty()) {
                 return null to "Задание $taskNum: не удалось распознать порядок элементов"
@@ -948,14 +975,14 @@ private fun convertTaskAnswer(
         task.type == "answer/groups" -> {
             val groups = options.filter { it.isGroup }
             val items = options.filterNot { it.isGroup }
-            val obj = raw as? JSONObject
+            val obj = toGroupsObject(raw, groups)
                 ?: return null to "Задание $taskNum: для групп ожидается JSON-объект {\"G1\": [\"a\"]}"
             val out = JSONArray()
             val keys = obj.keys()
             while (keys.hasNext()) {
                 val gKey = keys.next()
                 val groupOpt = resolveGroup(gKey, groups) ?: continue
-                val assigned = toItemList(obj.opt(gKey))
+                val assigned = toItemList(obj.opt(gKey), items)
                     .mapNotNull { resolveOption(it, items)?.id }
                     .distinct()
                 if (assigned.isNotEmpty()) {
@@ -964,6 +991,28 @@ private fun convertTaskAnswer(
                             .put("group_id", groupOpt.id)
                             .put("options_ids", JSONArray(assigned))
                     )
+                }
+            }
+            // Fallback: если ИИ перепутал ключи/значения и вернул {"a": "G1", "b": "G2"}
+            if (out.length() == 0) {
+                val inverted = LinkedHashMap<String, MutableList<String>>()
+                val invKeys = obj.keys()
+                while (invKeys.hasNext()) {
+                    val itemKey = invKeys.next()
+                    val itemOpt = resolveOption(itemKey, items) ?: continue
+                    val groupVal = rawToString(obj.opt(itemKey))
+                    val groupOpt = resolveGroup(groupVal, groups) ?: continue
+                    val list = inverted.getOrPut(groupOpt.id) { mutableListOf() }
+                    if (itemOpt.id !in list) list += itemOpt.id
+                }
+                inverted.forEach { (gId, assigned) ->
+                    if (assigned.isNotEmpty()) {
+                        out.put(
+                            JSONObject()
+                                .put("group_id", gId)
+                                .put("options_ids", JSONArray(assigned))
+                        )
+                    }
                 }
             }
             if (out.length() == 0) {
@@ -1048,19 +1097,39 @@ private fun convertTaskAnswer(
         task.type == "answer/order/multiple" -> {
             val groups = parseOrderMultiple(task.answer)
             if (groups.isEmpty()) return null to "Задание $taskNum: цепочки не найдены"
-            val obj = raw as? JSONObject
-                ?: return null to "Задание $taskNum: ожидается объект {\"G1\": [\"a\", ...]}"
             val grouped = LinkedHashMap<String, List<String>>()
-            groups.forEachIndexed { idx, group ->
-                val rawList = obj.opt("G${idx + 1}") ?: obj.opt("${idx + 1}") ?: obj.opt(group.groupId)
-                val items = toItemList(rawList)
-                val resolved = items.mapNotNull { resolveOption(it, group.options)?.id }.distinct().toMutableList()
-                if (resolved.isNotEmpty()) {
-                    group.options.forEach { opt ->
-                        if (opt.id !in resolved) resolved += opt.id
+            when (raw) {
+                is JSONObject -> {
+                    groups.forEachIndexed { idx, group ->
+                        val rawList = raw.opt("G${idx + 1}")
+                            ?: raw.opt("g${idx + 1}")
+                            ?: raw.opt("${idx + 1}")
+                            ?: raw.opt(group.groupId)
+                        val items = toItemList(rawList, group.options)
+                        val resolved = items.mapNotNull { resolveOption(it, group.options)?.id }.distinct().toMutableList()
+                        if (resolved.isNotEmpty()) {
+                            group.options.forEach { opt ->
+                                if (opt.id !in resolved) resolved += opt.id
+                            }
+                            grouped[group.groupId] = resolved
+                        }
                     }
-                    grouped[group.groupId] = resolved
                 }
+                is JSONArray -> {
+                    groups.forEachIndexed { idx, group ->
+                        if (idx < raw.length()) {
+                            val items = toItemList(raw.opt(idx), group.options)
+                            val resolved = items.mapNotNull { resolveOption(it, group.options)?.id }.distinct().toMutableList()
+                            if (resolved.isNotEmpty()) {
+                                group.options.forEach { opt ->
+                                    if (opt.id !in resolved) resolved += opt.id
+                                }
+                                grouped[group.groupId] = resolved
+                            }
+                        }
+                    }
+                }
+                else -> return null to "Задание $taskNum: ожидается объект {\"G1\": [\"a\", ...]}"
             }
             if (grouped.isEmpty()) {
                 return null to "Задание $taskNum: не распознано ни одной цепочки"
@@ -1114,7 +1183,7 @@ private fun convertTaskAnswer(
                 if (!cell.input) continue
                 val v = obj.opt(k)
                 if (cell.options.isNotEmpty()) {
-                    val pickedIds = toItemList(v).mapNotNull { resolveOption(it, cell.options)?.id }.distinct()
+                    val pickedIds = toItemList(v, cell.options).mapNotNull { resolveOption(it, cell.options)?.id }.distinct()
                     if (pickedIds.isNotEmpty()) {
                         values[coord] = CdzGridValue(optionIds = pickedIds)
                     }
@@ -1134,28 +1203,97 @@ private fun convertTaskAnswer(
     }
 }
 
-private fun toItemList(raw: Any?): List<Any?> = when (raw) {
+private fun toGroupsObject(raw: Any?, groups: List<CdzOption>): JSONObject? = when (raw) {
+    is JSONObject -> raw
+    is JSONArray -> {
+        val obj = JSONObject()
+        for (i in 0 until raw.length()) {
+            val el = raw.opt(i) ?: continue
+            when (el) {
+                is JSONObject -> {
+                    val gKey = el.optString("group").ifBlank {
+                        el.optString("group_id").ifBlank { el.optString("name") }
+                    }.trim()
+                    val gItems = el.opt("items") ?: el.opt("options") ?: el.opt("options_ids") ?: el.opt("values")
+                    if (gKey.isNotBlank() && gItems != null) {
+                        obj.put(gKey, gItems)
+                    } else {
+                        val ks = el.keys()
+                        while (ks.hasNext()) {
+                            val k = ks.next()
+                            obj.put(k, el.opt(k))
+                        }
+                    }
+                }
+                is JSONArray -> {
+                    if (i in groups.indices) {
+                        obj.put("G${i + 1}", el)
+                    }
+                }
+            }
+        }
+        obj.takeIf { it.length() > 0 }
+    }
+    is String -> {
+        val t = CdzHumanTimingHelper.sanitizeRelaxedJson(raw).trim()
+        when {
+            t.startsWith("{") -> runCatching { JSONObject(t) }.getOrNull()
+            t.startsWith("[") -> runCatching { JSONArray(t) }.getOrNull()?.let { toGroupsObject(it, groups) }
+            else -> parseGroupLineAnswer(t)
+        }
+    }
+    else -> null
+}
+
+private fun toItemList(raw: Any?, options: List<CdzOption> = emptyList()): List<Any?> = when (raw) {
     null, JSONObject.NULL -> emptyList()
     is JSONArray -> (0 until raw.length()).map { raw.opt(it) }
     is JSONObject -> {
-        val out = mutableListOf<Any?>()
+        val boolSelected = mutableListOf<Any?>()
+        val numericEntries = mutableListOf<Pair<Int, Any?>>()
+        var allKeysNumeric = raw.length() > 0
         val keys = raw.keys()
         while (keys.hasNext()) {
             val k = keys.next()
             val v = raw.opt(k)
-            if (v == true || v.toString().equals("true", ignoreCase = true)) out += k
+            if (v == true || v.toString().equals("true", ignoreCase = true)) {
+                boolSelected += k
+            }
+            val num = k.trim().toIntOrNull()
+            if (num != null) {
+                numericEntries += num to v
+            } else {
+                allKeysNumeric = false
+            }
         }
-        out
+        when {
+            boolSelected.isNotEmpty() -> boolSelected
+            allKeysNumeric && numericEntries.isNotEmpty() ->
+                numericEntries.sortedBy { it.first }.map { it.second }
+            else -> emptyList()
+        }
     }
     is String -> {
         val t = raw.trim()
         when {
             t.isEmpty() -> emptyList()
-            t.startsWith("[") -> runCatching { JSONArray(t) }.getOrNull()?.let { arr ->
+            t.startsWith("[") -> runCatching { JSONArray(CdzHumanTimingHelper.sanitizeRelaxedJson(t)) }.getOrNull()?.let { arr ->
                 (0 until arr.length()).map { arr.opt(it) }
             } ?: listOf(t)
+            t.contains("->") || t.contains('→') ->
+                t.split(Regex("""\s*(?:->|→)\s*""")).map { it.trim() }.filter { it.isNotEmpty() }
             t.contains(';') || t.contains('\n') -> t.split(Regex("[;\n]+")).map { it.trim() }.filter { it.isNotEmpty() }
             t.contains(',') -> t.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+            // Если строка целиком совпадает с текстом или ID одного из вариантов (например «дом» или «yes»),
+            // не разбиваем её посимвольно.
+            options.any {
+                it.id == t ||
+                    normalizeOptionText(it.label()).equals(normalizeOptionText(t), ignoreCase = true) ||
+                    normalizeOptionText(it.description).equals(normalizeOptionText(t), ignoreCase = true)
+            } -> listOf(t)
+            t.contains(' ') && t.split(Regex("""\s+""")).let { parts ->
+                parts.size >= 2 && parts.all { p -> p.length == 1 || p.toIntOrNull() != null }
+            } -> t.split(Regex("""\s+""")).filter { it.isNotEmpty() }
             t.length in 2..6 && t.all { it in 'a'..'z' || it in 'A'..'Z' || it in 'а'..'я' || it in 'А'..'Я' } ->
                 t.map { it.toString() }
             else -> listOf(t)
@@ -1221,20 +1359,25 @@ private fun parseFlexibleNumber(raw: String): Double? {
     var text = raw.trim()
         .replace('−', '-')
         .replace('–', '-')
+        .replace('—', '-')
         .replace('\u00A0', ' ')
         .replace(',', '.')
     if (text.isBlank()) return null
     text = text.replace(Regex("""^[A-Za-zА-Яа-я]+\s*=\s*"""), "").trim()
-    val frac = Regex("""^(-?\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?)$""").find(text)
+    val frac = Regex("""^([+-]?\d+(?:\.\d+)?)\s*/\s*([+-]?\d+(?:\.\d+)?)$""").find(text)
     if (frac != null) {
         val num = frac.groupValues[1].toDoubleOrNull()
         val den = frac.groupValues[2].toDoubleOrNull()
-        if (num != null && den != null && den != 0.0) return num / den
+        if (num != null && den != null && den != 0.0) {
+            val q = num / den
+            if (q.isFinite()) return q
+        }
     }
     val compact = text.replace(" ", "")
-    compact.toDoubleOrNull()?.let { return it }
-    val numMatch = Regex("""-?\d+(?:\.\d+)?""").find(compact)
-    return numMatch?.value?.toDoubleOrNull()
+    val parsedCompact = compact.toDoubleOrNull()
+    if (parsedCompact != null) return parsedCompact.takeIf { it.isFinite() }
+    val numMatch = Regex("""[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?""").find(compact)
+    return numMatch?.value?.toDoubleOrNull()?.takeIf { it.isFinite() }
 }
 
 private fun rawToString(raw: Any?): String = when (raw) {

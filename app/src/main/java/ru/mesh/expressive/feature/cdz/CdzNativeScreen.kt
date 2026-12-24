@@ -775,10 +775,12 @@ fun CdzNativeScreen(
                 scriptText = aiScriptText,
                 onScriptTextChange = {
                     aiScriptText = it
-                    aiPreviewItems = emptyList()
                     if (it.isBlank()) {
+                        aiPreviewItems = emptyList()
                         viewModel.clearAiRecommendedTiming()
                     } else {
+                        val (parsedPreview, _) = buildPreviewItemsFromScript(it, viewModel.tasks, activeAiTasks)
+                        aiPreviewItems = parsedPreview
                         viewModel.updateAiRecommendedTimingFromScript(it, activeAiTasks.size)
                     }
                     if (aiReport != null) aiReport = null
@@ -963,6 +965,7 @@ fun CdzNativeScreen(
                                     Toast.LENGTH_LONG,
                                 ).show()
                             } else {
+                                viewModel.clearAiRecommendedTiming()
                                 Toast.makeText(
                                     context,
                                     "Сохранено ответов: ${res.savedCount} из ${res.totalAttempted}",
@@ -2081,7 +2084,11 @@ internal fun CdzAutoFinishTimerDialog(
     var mode by remember(hasAiRecommendation) {
         mutableStateOf(if (hasAiRecommendation) "INTERVAL" else "PER_TASK")
     }
-    val nowCal = remember { java.util.Calendar.getInstance() }
+    val defaultTargetCal = remember {
+        java.util.Calendar.getInstance().apply {
+            add(java.util.Calendar.MINUTE, 5)
+        }
+    }
     var perTaskMin by remember { mutableIntStateOf(1) }
     var perTaskInput by remember { mutableStateOf("1") }
     var hoursText by remember(mode, aiRecommendedSeconds) {
@@ -2089,7 +2096,7 @@ internal fun CdzAutoFinishTimerDialog(
             if (mode == "INTERVAL") {
                 if (hasAiRecommendation) (aiRecommendedSeconds / 3600).toString() else "0"
             } else {
-                nowCal.get(java.util.Calendar.HOUR_OF_DAY).toString()
+                defaultTargetCal.get(java.util.Calendar.HOUR_OF_DAY).toString()
             }
         )
     }
@@ -2098,7 +2105,7 @@ internal fun CdzAutoFinishTimerDialog(
             if (mode == "INTERVAL") {
                 if (hasAiRecommendation) ((aiRecommendedSeconds % 3600) / 60).toString() else "5"
             } else {
-                ((nowCal.get(java.util.Calendar.MINUTE) + 5) % 60).toString().padStart(2, '0')
+                defaultTargetCal.get(java.util.Calendar.MINUTE).toString().padStart(2, '0')
             }
         )
     }

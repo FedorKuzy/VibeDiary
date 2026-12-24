@@ -27,6 +27,8 @@ import ru.mesh.expressive.R
 import ru.mesh.expressive.data.local.CookieJarStore
 import ru.mesh.expressive.data.local.SessionManager
 import ru.mesh.expressive.data.local.VibeAdvancedSettingsStore
+import ru.mesh.expressive.data.remote.MeshAntiFraudGuard
+import ru.mesh.expressive.data.remote.OAuthManager
 import ru.mesh.expressive.data.repository.MoskvenokException
 import ru.mesh.expressive.data.repository.MoskvenokRepository
 import ru.mesh.expressive.data.repository.MoskvenokSnapshot
@@ -81,7 +83,8 @@ class MoskvenokQrSqueezeWorker(
             }
         }
 
-        val sessionManager = SessionManager(ctx)
+        val sessionManager = runCatching { SessionManager(ctx) }.getOrNull()
+            ?: return Result.success()
         if (!sessionManager.getActiveRegion().isMoscowRegion) {
             recordStatus(ctx, "not_moscow")
             return Result.success()
@@ -115,6 +118,7 @@ class MoskvenokQrSqueezeWorker(
         // 3. Squeeze-through burst.
         val signal = NetworkSignal(ctx)
         signal.start()
+        var attemptedSessionRefresh = false
         try {
             val burstStart = System.currentTimeMillis()
             var lastAttemptStart = 0L
@@ -148,6 +152,29 @@ class MoskvenokQrSqueezeWorker(
                     throw e
                 } catch (e: MoskvenokException) {
                     if (e.requiresRelogin) {
+                        val canRefreshBg = !attemptedSessionRefresh &&
+                            !MeshAntiFraudGuard.isRateLimited() &&
+                            MeshAntiFraudGuard.canAttemptCookieRefresh()
+                        if (canRefreshBg) {
+                            attemptedSessionRefresh = true
+                            val refreshed = try {
+                                withTimeoutOrNull(15_000L) {
+                                    OAuthManager.refreshMeshOrCookieSession(
+                                        sessionManager = sessionManager,
+                                        force = false,
+                                    ).getOrNull()
+                                }
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (_: Throwable) {
+                                null
+                            }
+                            if (!refreshed.isNullOrBlank()) {
+                                sessionManager.mosIdSession = null
+                                Log.d(TAG, "Background session refreshed after relogin signal, retrying QR fetch")
+                                continue
+                            }
+                        }
                         recordStatus(ctx, "relogin")
                         if (!manual) rescheduleNext(ctx, legacyInterval)
                         return Result.failure()
@@ -239,9 +266,11 @@ class MoskvenokQrSqueezeWorker(
         }
 
         fun stop() {
-            if (!registered) return
-            registered = false
-            runCatching { cm?.unregisterNetworkCallback(callback) }
+            if (registered) {
+                registered = false
+                runCatching { cm?.unregisterNetworkCallback(callback) }
+            }
+            runCatching { channel.close() }
         }
 
         fun drain() {
@@ -365,8 +394,10 @@ class MoskvenokQrSqueezeWorker(
                 .setBackoffCriteria(BackoffPolicy.LINEAR, RETRY_BACKOFF_SECONDS, TimeUnit.SECONDS)
                 .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
                 .build()
-            WorkManager.getInstance(context.applicationContext)
-                .enqueueUniqueWork(UNIQUE_WORK_NAME, ExistingWorkPolicy.REPLACE, request)
+            runCatching {
+                WorkManager.getInstance(context.applicationContext)
+                    .enqueueUniqueWork(UNIQUE_WORK_NAME, ExistingWorkPolicy.REPLACE, request)
+            }
         }
 
         /**
@@ -392,13 +423,17 @@ class MoskvenokQrSqueezeWorker(
                 .setInputData(data)
                 .setBackoffCriteria(BackoffPolicy.LINEAR, RETRY_BACKOFF_SECONDS, TimeUnit.SECONDS)
                 .build()
-            WorkManager.getInstance(context.applicationContext)
-                .enqueueUniqueWork(SCHEDULED_TRIGGER_WORK_NAME, ExistingWorkPolicy.REPLACE, request)
+            runCatching {
+                WorkManager.getInstance(context.applicationContext)
+                    .enqueueUniqueWork(SCHEDULED_TRIGGER_WORK_NAME, ExistingWorkPolicy.REPLACE, request)
+            }
         }
 
         fun cancelScheduledTrigger(context: Context) {
-            WorkManager.getInstance(context.applicationContext)
-                .cancelUniqueWork(SCHEDULED_TRIGGER_WORK_NAME)
+            runCatching {
+                WorkManager.getInstance(context.applicationContext)
+                    .cancelUniqueWork(SCHEDULED_TRIGGER_WORK_NAME)
+            }
         }
     }
 }

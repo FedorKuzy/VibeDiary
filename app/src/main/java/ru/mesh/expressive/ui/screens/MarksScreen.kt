@@ -13,7 +13,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -22,7 +21,10 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ShowChart
+import androidx.compose.material.icons.automirrored.rounded.StickyNote2
 import androidx.compose.material.icons.automirrored.rounded.Subject
+import androidx.compose.material.icons.automirrored.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -35,6 +37,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -61,6 +64,7 @@ import ru.mesh.expressive.feature.marks.GradeRescueAndPointsHelper
 import ru.mesh.expressive.feature.marks.GradeRescueItem
 import ru.mesh.expressive.feature.marks.HotPointMarkItem
 import ru.mesh.expressive.ui.components.DebtMasterSheet
+import ru.mesh.expressive.ui.components.TeacherAndSkipAnalyticsSheet
 import ru.mesh.expressive.ui.components.ExpressiveChipSegmentedToggle
 import ru.mesh.expressive.ui.components.ExpressiveMarkPlaque
 import ru.mesh.expressive.ui.components.ExpressivePullToRefreshBox
@@ -93,11 +97,41 @@ private enum class GpaChartGranularity {
     DAILY, WEEKLY
 }
 
+private val EXPLICIT_ATTESTATION_TOKENS = setOf(
+    "АЗ", "А/З", "АТТ", "АТТ.", "АТТЕСТОВАН", "АТТЕСТОВАНА"
+)
+
+private val ALL_ATTESTATION_TOKENS = EXPLICIT_ATTESTATION_TOKENS + setOf(
+    "ЗАЧ", "ЗАЧ.", "ЗАЧЕТ", "ЗАЧЁТ", "З", "ОСВ", "ОСВ."
+)
+
+internal fun SubjectSummary.hasFinalAttestation(): Boolean {
+    if (!finalMark.isNullOrBlank()) return true
+    if (marks.isEmpty()) return false
+    val rawTokens = marks.map { it.rawValue.trim().uppercase(java.util.Locale.ROOT) }.filter { it.isNotEmpty() }
+    if (rawTokens.isEmpty()) return false
+    if (rawTokens.any { it in EXPLICIT_ATTESTATION_TOKENS }) return true
+    return rawTokens.all { it in ALL_ATTESTATION_TOKENS }
+}
+
+private fun formatMarksCountRu(count: Int): String {
+    val mod100 = count % 100
+    val mod10 = count % 10
+    val word = when {
+        mod100 in 11..14 -> "оценок"
+        mod10 == 1 -> "оценка"
+        mod10 in 2..4 -> "оценки"
+        else -> "оценок"
+    }
+    return "$count $word"
+}
+
 @Composable
 fun MarksScreen(viewModel: MeshMainViewModel) {
     val subjectSummaries by viewModel.subjectSummaries.collectAsState()
     val homeworkList by viewModel.homeworkList.collectAsState()
     val weekSchedule by viewModel.weekSchedule.collectAsState()
+    val attendance by viewModel.attendance.collectAsState()
     val isRefreshing by viewModel.isRefreshing.collectAsState()
     val viewMode by viewModel.marksViewMode.collectAsState()
     val showWeightedGpa by viewModel.showWeightedGpa.collectAsState()
@@ -116,10 +150,11 @@ fun MarksScreen(viewModel: MeshMainViewModel) {
     val subjectCustomization by SubjectCustomizationStore.state.collectAsState()
     val markJournalEvents by MarksChangeLogStore.events.collectAsState()
     var showHiddenSubjects by remember { mutableStateOf(false) }
+    var onlyWithoutAttestation by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         VibeAdvancedSettingsStore.load(context)
-        SubjectCustomizationStore.load(context)
+        SubjectCustomizationStore.ensureLoaded(context)
         MarksChangeLogStore.load(context)
     }
 
@@ -136,13 +171,18 @@ fun MarksScreen(viewModel: MeshMainViewModel) {
 
     // 1. Вычисляем список учебных периодов (четверти / триместры / полугодия / модули) из API или настройки
     val studyPeriods = remember(periodsSchedules, corePeriods, subjectSummaries, studyPeriodMode, studentProfile.className) {
-        ru.mesh.expressive.util.DateUtils.resolveStudyPeriods(
+        val resolved = ru.mesh.expressive.util.DateUtils.resolveStudyPeriods(
             periodsSchedules = periodsSchedules,
             subjectSummaries = subjectSummaries,
             periodMode = studyPeriodMode,
             className = studentProfile.className,
             corePeriods = corePeriods
         )
+        if (studyPeriodMode != "AUTO") {
+            resolved.filter { SubjectSummary.matchesStudyPeriodMode(it.title, studyPeriodMode) }.ifEmpty { resolved }
+        } else {
+            resolved
+        }
     }
 
     val allPeriodsOption = remember {
@@ -162,14 +202,15 @@ fun MarksScreen(viewModel: MeshMainViewModel) {
 
     // Автоопределение активного периода при запуске или загрузке расписания:
     // если текущая четверть еще не началась (и в ней 0 оценок), открываем последнюю завершенную
-    var selectedPeriod by remember(studyPeriods, subjectSummaries) {
+    var selectedPeriod by remember(studyPeriods, subjectSummaries, studyPeriodMode) {
         val current = studyPeriods.firstOrNull { it.isCurrent }
         val isCurrentActiveToday = current != null &&
             current.startDate.isNotBlank() &&
             current.endDate.isNotBlank() &&
             todayDateStr in current.startDate..current.endDate
         val currentHasMarks = current != null && subjectSummaries.any { subj ->
-            val hasPeriodData = subj.periods.any { p ->
+            val modePeriods = SubjectSummary.filterPeriodsForStudyMode(subj.periods, studyPeriodMode)
+            val hasPeriodData = modePeriods.any { p ->
                 (p.title.contains(current.title, ignoreCase = true) ||
                     current.title.contains(p.title, ignoreCase = true)) &&
                     (p.marks.isNotEmpty() || p.average > 0.0 || !p.fixedValue.isNullOrBlank())
@@ -190,14 +231,21 @@ fun MarksScreen(viewModel: MeshMainViewModel) {
     }
 
     // Фильтрация предметов и пересчет среднего балла и итоговых оценок под выбранный период
-    val displaySubjectSummaries = remember(subjectSummaries, selectedPeriod, showWeightedGpa) {
+    val displaySubjectSummaries = remember(subjectSummaries, selectedPeriod, showWeightedGpa, studyPeriodMode) {
         val today = todayDateStr
 
         if (selectedPeriod.id == "all") {
-            subjectSummaries
+            if (studyPeriodMode != "AUTO") {
+                subjectSummaries.map { subj ->
+                    subj.copy(periods = SubjectSummary.filterPeriodsForStudyMode(subj.periods, studyPeriodMode))
+                }
+            } else {
+                subjectSummaries
+            }
         } else {
             subjectSummaries.map { subj ->
-                val matchingPeriod = subj.periods.firstOrNull { p ->
+                val modePeriods = SubjectSummary.filterPeriodsForStudyMode(subj.periods, studyPeriodMode)
+                val matchingPeriod = modePeriods.firstOrNull { p ->
                     ru.mesh.expressive.util.DateUtils.matchesPeriodTitle(p.title, selectedPeriod.title)
                 }
 
@@ -292,9 +340,18 @@ fun MarksScreen(viewModel: MeshMainViewModel) {
         }
     }
 
-    val filteredSubjectSummaries = remember(visibleSubjectSummaries, activeControlForm, showWeightedGpa) {
-        val filterForm = activeControlForm ?: return@remember visibleSubjectSummaries
-        visibleSubjectSummaries.mapNotNull { subj ->
+    val unattestedSubjectsCount = remember(visibleSubjectSummaries) {
+        visibleSubjectSummaries.count { !it.hasFinalAttestation() }
+    }
+
+    val filteredSubjectSummaries = remember(visibleSubjectSummaries, activeControlForm, onlyWithoutAttestation, showWeightedGpa) {
+        val afterAttestation = if (onlyWithoutAttestation) {
+            visibleSubjectSummaries.filterNot { it.hasFinalAttestation() }
+        } else {
+            visibleSubjectSummaries
+        }
+        val filterForm = activeControlForm ?: return@remember afterAttestation
+        afterAttestation.mapNotNull { subj ->
             val matchedMarks = subj.marks.filter {
                 it.controlFormName?.trim().equals(filterForm, ignoreCase = true)
             }
@@ -309,7 +366,7 @@ fun MarksScreen(viewModel: MeshMainViewModel) {
     }
 
     // Средневзвешенные баллы по каждому доступному учебному периоду для полосы сравнения
-    val periodComparisonStats = remember(subjectSummaries, studyPeriods, subjectCustomization, showHiddenSubjects, showWeightedGpa) {
+    val periodComparisonStats = remember(subjectSummaries, studyPeriods, subjectCustomization, showHiddenSubjects, showWeightedGpa, studyPeriodMode) {
         val baseSubjects = if (showHiddenSubjects) {
             subjectSummaries
         } else {
@@ -317,7 +374,8 @@ fun MarksScreen(viewModel: MeshMainViewModel) {
         }
         studyPeriods.map { period ->
             val averages = baseSubjects.mapNotNull { subj ->
-                val matchingPeriod = subj.periods.firstOrNull { p ->
+                val modePeriods = SubjectSummary.filterPeriodsForStudyMode(subj.periods, studyPeriodMode)
+                val matchingPeriod = modePeriods.firstOrNull { p ->
                     ru.mesh.expressive.util.DateUtils.matchesPeriodTitle(p.title, period.title)
                 }
                 val periodMarksByDate = if (period.startDate.isNotBlank() && period.endDate.isNotBlank()) {
@@ -393,6 +451,7 @@ fun MarksScreen(viewModel: MeshMainViewModel) {
     var showForecastDialog by remember { mutableStateOf(false) }
     var showDebtMasterSheet by remember { mutableStateOf(false) }
     var showMarksJournalSheet by remember { mutableStateOf(false) }
+    var showTeacherSkipSheet by remember { mutableStateOf(false) }
     var debtMasterInitialFilter by remember { mutableStateOf(DebtFilterMode.ALL_PRIORITY) }
     var showWeeklyChart by remember { mutableStateOf(false) }
     var chartGranularity by remember { mutableStateOf(GpaChartGranularity.DAILY) }
@@ -509,8 +568,10 @@ fun MarksScreen(viewModel: MeshMainViewModel) {
         if (subjAverages.isNotEmpty()) subjAverages.average() else 0.0
     }
 
-    val displayedHeroGpa = remember(localGpa, activeGpa, virtualWhatIfMarks.size, visibleSubjectSummaries, showWeightedGpa) {
-        if (virtualWhatIfMarks.isNotEmpty()) {
+    val displayedHeroGpa = remember(localGpa, activeGpa, virtualWhatIfMarks.size, visibleSubjectSummaries, hiddenSubjectsCount, showHiddenSubjects, showWeightedGpa) {
+        if (visibleSubjectSummaries.isEmpty() && hiddenSubjectsCount > 0 && !showHiddenSubjects) {
+            0.0
+        } else if (virtualWhatIfMarks.isNotEmpty()) {
             val allMarks = visibleSubjectSummaries.flatMap { it.marks } + virtualWhatIfMarks.map { v ->
                 MarkItem(value = v, rawValue = v.toString(), weight = 1.0)
             }
@@ -543,7 +604,7 @@ fun MarksScreen(viewModel: MeshMainViewModel) {
     var highlightedSubject by remember { mutableStateOf<String?>(null) }
     var expandedSearchSubject by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(pendingMarkSubjectScroll, filteredSubjectSummaries, viewMode) {
+    LaunchedEffect(pendingMarkSubjectScroll, filteredSubjectSummaries, viewMode, onlyWithoutAttestation, showHiddenSubjects) {
         val targetSubject = pendingMarkSubjectScroll ?: return@LaunchedEffect
         if (viewMode != MarksViewMode.BY_SUBJECT) {
             viewModel.setMarksViewMode(MarksViewMode.BY_SUBJECT)
@@ -556,12 +617,17 @@ fun MarksScreen(viewModel: MeshMainViewModel) {
             expandedSearchSubject = filteredSubjectSummaries[idx].subject
             highlightedSubject = filteredSubjectSummaries[idx].subject
             val headerOffset = 2 +
-                (if (availableControlForms.size >= 2) 1 else 0) +
-                (if (hiddenSubjectsCount > 0) 1 else 0)
+                (if (availableControlForms.size >= 2) 1 else 0)
             listState.animateScrollToItem(headerOffset + idx)
             viewModel.clearPendingMarkSubjectScroll()
+        } else if (onlyWithoutAttestation) {
+            onlyWithoutAttestation = false
         } else if (activeControlForm != null) {
             selectedControlForm = null
+        } else if (!showHiddenSubjects && hiddenSubjectsCount > 0 &&
+            displaySubjectSummaries.any { it.subject.equals(targetSubject, ignoreCase = true) }
+        ) {
+            showHiddenSubjects = true
         } else if (selectedPeriod.id != "all") {
             selectedPeriod = allPeriodsOption
         } else {
@@ -600,36 +666,104 @@ fun MarksScreen(viewModel: MeshMainViewModel) {
                     )
                 }
 
-                // 3. Mode Header with Segmented Selector (Предметы / Даты)
+                // 3. Mode Header with Segmented Selector (Предметы / Даты) + compact quick filter chips («Без итоговой» & скрытые)
                 item(key = "mode_header") {
-                    Row(
+                    Column(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
-                            text = when {
-                                activeControlForm != null -> "${filteredSubjectSummaries.size} предм. • ${filteredSubjectSummaries.sumOf { it.marks.size }} оц."
-                                viewMode == MarksViewMode.BY_SUBJECT -> "Предметы: ${filteredSubjectSummaries.size}"
-                                else -> "Всего оценок: ${allMarksGroupedByDate.sumOf { it.second.size }}"
-                            },
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = when {
+                                    activeControlForm != null -> "${filteredSubjectSummaries.size} предм. • ${filteredSubjectSummaries.sumOf { it.marks.size }} оц."
+                                    viewMode == MarksViewMode.BY_SUBJECT -> "Предметы: ${filteredSubjectSummaries.size}"
+                                    else -> "Всего оценок: ${allMarksGroupedByDate.sumOf { it.second.size }}"
+                                },
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
 
-                        Spacer(modifier = Modifier.width(12.dp))
+                            Spacer(modifier = Modifier.width(12.dp))
 
-                        // Expressive Chip Segmented Selector (Чипсины)
-                        ExpressiveChipSegmentedToggle(
-                            items = listOf(MarksViewMode.BY_SUBJECT, MarksViewMode.BY_DATE),
-                            selectedItem = viewMode,
-                            onItemSelected = { viewModel.setMarksViewMode(it) },
-                            label = { when (it) { MarksViewMode.BY_SUBJECT -> "Предметы"; MarksViewMode.BY_DATE -> "Даты" } },
-                            icon = { when (it) { MarksViewMode.BY_SUBJECT -> Icons.AutoMirrored.Rounded.Subject; MarksViewMode.BY_DATE -> Icons.Rounded.CalendarMonth } }
-                        )
+                            // Expressive Chip Segmented Selector (Чипсины)
+                            ExpressiveChipSegmentedToggle(
+                                items = listOf(MarksViewMode.BY_SUBJECT, MarksViewMode.BY_DATE),
+                                selectedItem = viewMode,
+                                onItemSelected = { viewModel.setMarksViewMode(it) },
+                                label = { when (it) { MarksViewMode.BY_SUBJECT -> "Предметы"; MarksViewMode.BY_DATE -> "Даты" } },
+                                icon = { when (it) { MarksViewMode.BY_SUBJECT -> Icons.AutoMirrored.Rounded.Subject; MarksViewMode.BY_DATE -> Icons.Rounded.CalendarMonth } }
+                            )
+                        }
+
+                        if (visibleSubjectSummaries.isNotEmpty() || hiddenSubjectsCount > 0) {
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (visibleSubjectSummaries.isNotEmpty()) {
+                                    val filterLabel = if (unattestedSubjectsCount in 1 until visibleSubjectSummaries.size || onlyWithoutAttestation) {
+                                        "Без итоговой · $unattestedSubjectsCount"
+                                    } else {
+                                        "Без итоговой"
+                                    }
+                                    FilterChip(
+                                        selected = onlyWithoutAttestation,
+                                        onClick = { onlyWithoutAttestation = !onlyWithoutAttestation },
+                                        label = {
+                                            Text(
+                                                text = filterLabel,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = if (onlyWithoutAttestation) FontWeight.Bold else FontWeight.SemiBold,
+                                                maxLines = 1
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Rounded.PendingActions,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        },
+                                        shape = PillShape
+                                    )
+                                }
+
+                                if (hiddenSubjectsCount > 0) {
+                                    FilterChip(
+                                        selected = showHiddenSubjects,
+                                        onClick = { showHiddenSubjects = !showHiddenSubjects },
+                                        label = {
+                                            Text(
+                                                text = if (showHiddenSubjects) {
+                                                    "Скрыть обратно ($hiddenSubjectsCount)"
+                                                } else {
+                                                    "Показать скрытые ($hiddenSubjectsCount)"
+                                                },
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = if (showHiddenSubjects) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                        },
+                                        shape = PillShape
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -648,10 +782,10 @@ fun MarksScreen(viewModel: MeshMainViewModel) {
                                     shape = PillShape
                                 )
                             }
-                            items(
+                            itemsIndexed(
                                 items = availableControlForms,
-                                key = { "cf_${it.first}" }
-                            ) { (formName, count) ->
+                                key = { idx, it -> "cf_${idx}_${it.first}" }
+                            ) { _, (formName, count) ->
                                 val isSel = activeControlForm.equals(formName, ignoreCase = true)
                                 FilterChip(
                                     selected = isSel,
@@ -666,77 +800,34 @@ fun MarksScreen(viewModel: MeshMainViewModel) {
                     }
                 }
 
-                // 3.7. 1-tap пилюля скрытых предметов (если пользователь локально скрыл предметы)
-                if (hiddenSubjectsCount > 0) {
-                    item(key = "hidden_subjects_toggle_pill") {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Start
-                        ) {
-                            Surface(
-                                onClick = { showHiddenSubjects = !showHiddenSubjects },
-                                shape = PillShape,
-                                color = if (showHiddenSubjects) {
-                                    MaterialTheme.colorScheme.secondaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.tertiaryContainer
-                                },
-                                border = BorderStroke(
-                                    0.75.dp,
-                                    if (showHiddenSubjects) {
-                                        MaterialTheme.colorScheme.secondary.copy(alpha = 0.30f)
-                                    } else {
-                                        MaterialTheme.colorScheme.tertiary.copy(alpha = 0.35f)
-                                    }
-                                )
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = if (showHiddenSubjects) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
-                                        contentDescription = null,
-                                        tint = if (showHiddenSubjects) {
-                                            MaterialTheme.colorScheme.onSecondaryContainer
-                                        } else {
-                                            MaterialTheme.colorScheme.onTertiaryContainer
-                                        },
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                    Text(
-                                        text = if (showHiddenSubjects) {
-                                            "Скрыть обратно ($hiddenSubjectsCount)"
-                                        } else {
-                                            "Показать скрытые ($hiddenSubjectsCount)"
-                                        },
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (showHiddenSubjects) {
-                                            MaterialTheme.colorScheme.onSecondaryContainer
-                                        } else {
-                                            MaterialTheme.colorScheme.onTertiaryContainer
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
                 // 4. Content by Mode
                 if (filteredSubjectSummaries.isEmpty()) {
                     item(key = "marks_empty") {
-                        ru.mesh.expressive.ui.components.ExpressiveEmptyState(
-                            title = "Здесь ничего нет",
-                            subtitle = if (activeControlForm != null) {
+                        val emptyTitle = when {
+                            hiddenSubjectsCount > 0 && !showHiddenSubjects && displaySubjectSummaries.isNotEmpty() ->
+                                "Все предметы скрыты"
+                            onlyWithoutAttestation && visibleSubjectSummaries.isNotEmpty() ->
+                                "Все предметы аттестованы"
+                            else -> "Здесь ничего нет"
+                        }
+                        val emptySubtitle = when {
+                            hiddenSubjectsCount > 0 && !showHiddenSubjects && displaySubjectSummaries.isNotEmpty() ->
+                                "Нажмите «Показать скрытые ($hiddenSubjectsCount)» выше, чтобы вернуть список"
+                            onlyWithoutAttestation && visibleSubjectSummaries.isNotEmpty() ->
+                                "По всем предметам в этом периоде уже выставлена итоговая оценка или зачёт"
+                            activeControlForm != null ->
                                 "Оценок с типом «$activeControlForm» в этом периоде нет"
-                            } else {
+                            else ->
                                 "В выбранном учебном периоде выставленных оценок нет"
-                            },
-                            icon = Icons.Rounded.Inbox
+                        }
+                        ru.mesh.expressive.ui.components.ExpressiveEmptyState(
+                            title = emptyTitle,
+                            subtitle = emptySubtitle,
+                            icon = if (onlyWithoutAttestation && visibleSubjectSummaries.isNotEmpty()) {
+                                Icons.Rounded.Verified
+                            } else {
+                                Icons.Rounded.Inbox
+                            }
                         )
                     }
                 } else if (viewMode == MarksViewMode.BY_SUBJECT) {
@@ -802,11 +893,11 @@ fun MarksScreen(viewModel: MeshMainViewModel) {
                     }
 
                     // 2. Grouped by Date (по числу)
-                    items(
+                    itemsIndexed(
                         items = allMarksGroupedByDate,
-                        key = { it.first },
-                        contentType = { "dateGroup" }
-                    ) { (date, marks) ->
+                        key = { idx, it -> "date_${idx}_${it.first}" },
+                        contentType = { _, _ -> "dateGroup" }
+                    ) { _, (date, marks) ->
                         // Внутри дня также поднимаем наверх оценки, требующие исправления
                         val sortedDayMarks = remember(marks) {
                             marks.sortedWith(
@@ -1079,19 +1170,28 @@ fun MarksScreen(viewModel: MeshMainViewModel) {
                                         onClick = { showWeeklyChart = !showWeeklyChart },
                                         label = { Text("График") },
                                         leadingIcon = {
-                                            Icon(Icons.Rounded.ShowChart, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Icon(Icons.AutoMirrored.Rounded.ShowChart, contentDescription = null, modifier = Modifier.size(16.dp))
                                         },
                                         shape = PillShape,
                                         modifier = Modifier.defaultMinSize(minHeight = 34.dp)
                                     )
                                 }
+                                val calculatorFallbackSubject = remember(
+                                    filteredSubjectSummaries,
+                                    visibleSubjectSummaries,
+                                    displaySubjectSummaries,
+                                    subjectSummaries
+                                ) {
+                                    filteredSubjectSummaries.firstOrNull { it.marks.isNotEmpty() }
+                                        ?: visibleSubjectSummaries.firstOrNull { it.marks.isNotEmpty() }
+                                        ?: displaySubjectSummaries.firstOrNull { it.marks.isNotEmpty() }
+                                        ?: displaySubjectSummaries.firstOrNull()
+                                        ?: subjectSummaries.firstOrNull()
+                                }
                                 AssistChip(
+                                    enabled = calculatorFallbackSubject != null,
                                     onClick = {
-                                        val target = displaySubjectSummaries.firstOrNull { it.marks.isNotEmpty() }
-                                            ?: displaySubjectSummaries.firstOrNull()
-                                        if (target != null) {
-                                            viewModel.openMarkCalculator(target)
-                                        }
+                                        calculatorFallbackSubject?.let { viewModel.openMarkCalculator(it) }
                                     },
                                     label = { Text("Калькулятор") },
                                     leadingIcon = {
@@ -1113,6 +1213,19 @@ fun MarksScreen(viewModel: MeshMainViewModel) {
                                     leadingIcon = {
                                         Icon(
                                             imageVector = Icons.Rounded.History,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    },
+                                    shape = PillShape,
+                                    modifier = Modifier.defaultMinSize(minHeight = 34.dp)
+                                )
+                                AssistChip(
+                                    onClick = { showTeacherSkipSheet = true },
+                                    label = { Text("Учителя и пропуски") },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Insights,
                                             contentDescription = null,
                                             modifier = Modifier.size(16.dp)
                                         )
@@ -1483,7 +1596,10 @@ fun MarksScreen(viewModel: MeshMainViewModel) {
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        items(studyStreakSummary.badges, key = { it.id }) { badge ->
+                                        itemsIndexed(
+                                            studyStreakSummary.badges,
+                                            key = { idx, badge -> "badge_${idx}_${badge.id}" }
+                                        ) { _, badge ->
                                             val chipBg = if (badge.unlocked) {
                                                 MaterialTheme.colorScheme.primaryContainer
                                             } else {
@@ -1878,6 +1994,20 @@ fun MarksScreen(viewModel: MeshMainViewModel) {
         )
     }
 
+    if (showTeacherSkipSheet) {
+        TeacherAndSkipAnalyticsSheet(
+            subjectSummaries = displaySubjectSummaries,
+            attendance = attendance,
+            weekSchedule = weekSchedule,
+            selectedPeriod = selectedPeriod,
+            studyPeriodMode = studyPeriodMode,
+            roundingLimits = roundingLimits,
+            showWeightedGpa = showWeightedGpa,
+            todayDateIso = todayDateStr,
+            onDismiss = { showTeacherSkipSheet = false }
+        )
+    }
+
     if (showGpaInfoDialog) {
         AlertDialog(
             onDismissRequest = { showGpaInfoDialog = false },
@@ -2054,7 +2184,7 @@ private fun PeriodComparisonStripCard(
             ) {
                 itemsIndexed(
                     items = items,
-                    key = { _, item -> "period_cmp_${item.period.id}" }
+                    key = { index, item -> "period_cmp_${index}_${item.period.id}" }
                 ) { index, item ->
                     val isSelected = item.period.id == selectedPeriodId
                     val prevWithAvg = items.take(index).lastOrNull { it.average > 0.0 }
@@ -2226,7 +2356,7 @@ fun FixableMarksGroupCard(
                         color = redPillBg
                     ) {
                         Text(
-                            text = "${fixableMarks.size} ${if (fixableMarks.size == 1) "оценка" else "оценок"}",
+                            text = formatMarksCountRu(fixableMarks.size),
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
@@ -2392,7 +2522,7 @@ fun DateMarksGroupCard(
                     color = MaterialTheme.colorScheme.surfaceVariant
                 ) {
                     Text(
-                        text = "${marks.size} ${if (marks.size == 1) "оценка" else "оценки"}",
+                        text = formatMarksCountRu(marks.size),
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -2769,7 +2899,7 @@ fun SubjectMarksCard(
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
-                                imageVector = if (hasSubjectNote) Icons.Rounded.StickyNote2 else Icons.Rounded.EditNote,
+                                imageVector = if (hasSubjectNote) Icons.AutoMirrored.Rounded.StickyNote2 else Icons.Rounded.EditNote,
                                 contentDescription = "Заметка к предмету",
                                 tint = if (hasSubjectNote) {
                                     MaterialTheme.colorScheme.onPrimaryContainer
@@ -3323,7 +3453,7 @@ fun SubjectMarksCard(
             onDismissRequest = { showSubjectNoteDialog = false },
             icon = {
                 Icon(
-                    imageVector = Icons.Rounded.StickyNote2,
+                    imageVector = Icons.AutoMirrored.Rounded.StickyNote2,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary
                 )
@@ -4057,7 +4187,7 @@ private fun MiniQuizTopicDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Предмет: $subject • 5 быстрых вопросов в ИИ-чате. Выберите тему из ДЗ или введите свою:",
+                    text = "Предмет: $subject • 5 быстрых вопросов во внешнем ИИ. Выберите тему из ДЗ или введите свою:",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -4396,7 +4526,7 @@ private fun GradeRescuePlanCard(
                     modifier = Modifier.weight(1f),
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.TrendingUp,
+                        imageVector = Icons.AutoMirrored.Rounded.TrendingUp,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(19.dp),
@@ -4780,7 +4910,7 @@ private fun MarksJournalBottomSheet(
                         .heightIn(max = 460.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(events, key = { it.id }) { event ->
+                    itemsIndexed(events, key = { idx, event -> "journal_${idx}_${event.id}" }) { _, event ->
                         val (badgeBg, badgeFg, badgeText, badgeIcon) = when (event.type) {
                             MarkJournalEventType.ADDED -> QuadJournalStyle(
                                 bg = if (isAntiStress) MaterialTheme.colorScheme.secondaryContainer else if (isDark) ScoreGreenContainerDark else ScoreGreenContainerLight,

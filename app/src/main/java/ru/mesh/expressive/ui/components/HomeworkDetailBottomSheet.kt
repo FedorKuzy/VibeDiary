@@ -11,6 +11,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Assignment
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import ru.mesh.expressive.ui.components.Button
@@ -119,7 +121,7 @@ fun HomeworkDetailBottomSheet(viewModel: MeshMainViewModel) {
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
-                                        imageVector = Icons.Rounded.Assignment,
+                                        imageVector = Icons.AutoMirrored.Rounded.Assignment,
                                         contentDescription = null,
                                         tint = if (hw.isDone) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSecondaryContainer,
                                         modifier = Modifier.size(22.dp)
@@ -203,6 +205,14 @@ fun HomeworkDetailBottomSheet(viewModel: MeshMainViewModel) {
                         color = MaterialTheme.colorScheme.surfaceContainerHigh
                     ) {
                         Column(modifier = Modifier.padding(16.dp)) {
+                            val cleanDescription = remember(hw.description) {
+                                hw.description
+                                    .lines()
+                                    .map { it.trim() }
+                                    .filter { it.isNotEmpty() }
+                                    .distinct()
+                                    .joinToString("\n")
+                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically
@@ -221,14 +231,6 @@ fun HomeworkDetailBottomSheet(viewModel: MeshMainViewModel) {
                                     color = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.weight(1f)
                                 )
-                                val cleanDescription = remember(hw.description) {
-                                    hw.description
-                                        .lines()
-                                        .map { it.trim() }
-                                        .filter { it.isNotEmpty() }
-                                        .distinct()
-                                        .joinToString("\n")
-                                }
                                 if (cleanDescription.isNotBlank()) {
                                     IconButton(
                                         onClick = {
@@ -249,13 +251,7 @@ fun HomeworkDetailBottomSheet(viewModel: MeshMainViewModel) {
                             Spacer(modifier = Modifier.height(8.dp))
                             SelectionContainer {
                                 LinkifiedText(
-                                    text = hw.description
-                                        .lines()
-                                        .map { it.trim() }
-                                        .filter { it.isNotEmpty() }
-                                        .distinct()
-                                        .joinToString("\n")
-                                        .ifBlank { "Описание задания отсутствует" },
+                                    text = cleanDescription.ifBlank { "Описание задания отсутствует" },
                                     style = MaterialTheme.typography.bodyLarge,
                                     fontWeight = FontWeight.Normal,
                                     color = MaterialTheme.colorScheme.onSurface
@@ -516,7 +512,7 @@ fun HomeworkDetailBottomSheet(viewModel: MeshMainViewModel) {
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(
-                                    Icons.Rounded.OpenInNew,
+                                    Icons.AutoMirrored.Rounded.OpenInNew,
                                     contentDescription = null,
                                     modifier = Modifier.size(18.dp),
                                     tint = amberFg

@@ -15,8 +15,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -175,27 +178,39 @@ fun Modifier.auroraCascade(
     val density = LocalDensity.current
     val initialOffsetPx = remember(density) { with(density) { 18.dp.toPx() } }
 
-    val offsetY = remember(springEnabled) {
+    var hasAnimated by remember { mutableStateOf(!springEnabled) }
+    val offsetY = remember {
         Animatable(if (springEnabled) initialOffsetPx else 0f)
     }
-    val alpha = remember(springEnabled) {
+    val alpha = remember {
         Animatable(if (springEnabled) 0f else 1f)
     }
 
-    LaunchedEffect(index, maxStaggerIndex, springEnabled) {
+    LaunchedEffect(springEnabled) {
         if (!springEnabled) {
+            hasAnimated = true
             offsetY.snapTo(0f)
             alpha.snapTo(1f)
             return@LaunchedEffect
         }
-        val staggerDelayMs = computeAuroraCascadeDelayMs(
-            index = index,
-            maxStaggerIndex = maxStaggerIndex,
-            springEnabled = true,
-        )
+        if (hasAnimated) {
+            offsetY.snapTo(0f)
+            alpha.snapTo(1f)
+            return@LaunchedEffect
+        }
+        val staggerDelayMs = if (index <= maxStaggerIndex) {
+            computeAuroraCascadeDelayMs(
+                index = index,
+                maxStaggerIndex = maxStaggerIndex,
+                springEnabled = true,
+            )
+        } else {
+            0L
+        }
         if (staggerDelayMs > 0L) {
             delay(staggerDelayMs)
         }
+        hasAnimated = true
         launch {
             offsetY.animateTo(
                 targetValue = 0f,

@@ -49,6 +49,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -131,13 +132,33 @@ object MarksNotificationManager {
     private const val MARK_DETAILS_TIMEOUT_MS = 2500L
     private const val MAX_CLASS_RESULTS_FETCHES_PER_SYNC = 3
     private const val MAX_SEEN_IDS = 3000
+    private const val MIN_POLL_GAP_MS = 8_000L
 
     private val gson = Gson()
-    private val pollLock = Any()
+    private val seenIdsLock = Any()
+    private val pollInFlight = AtomicBoolean(false)
     private val classResultsCache = ConcurrentHashMap<Long, ClassResultsDTO>()
+
+    private val sharedBaseHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private val markDetailsHttpClient: OkHttpClient by lazy {
+        sharedBaseHttpClient.newBuilder()
+            .connectTimeout(MARK_DETAILS_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .readTimeout(MARK_DETAILS_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .callTimeout(MARK_DETAILS_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .build()
+    }
 
     @Volatile
     private var notificationsSearchBackoffUntilMs: Long = 0L
+
+    @Volatile
+    private var lastPollSuccessMs: Long = 0L
 
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -240,13 +261,13 @@ object MarksNotificationManager {
         )
         val intervalMs = effectiveMin * 60_000L
 
-        runCatching {
-            val triggerAt = SystemClock.elapsedRealtime() + intervalMs
-            val canExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                alarmMgr.canScheduleExactAlarms()
-            } else {
-                true
-            }
+        val triggerAt = SystemClock.elapsedRealtime() + intervalMs
+        val canExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            runCatching { alarmMgr.canScheduleExactAlarms() }.getOrDefault(false)
+        } else {
+            true
+        }
+        try {
             if (canExact) {
                 alarmMgr.setExactAndAllowWhileIdle(
                     AlarmManager.ELAPSED_REALTIME_WAKEUP,
@@ -254,6 +275,22 @@ object MarksNotificationManager {
                     alarmIntent
                 )
             } else {
+                alarmMgr.setAndAllowWhileIdle(
+                    AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                    triggerAt,
+                    alarmIntent
+                )
+            }
+        } catch (_: SecurityException) {
+            runCatching {
+                alarmMgr.setAndAllowWhileIdle(
+                    AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                    triggerAt,
+                    alarmIntent
+                )
+            }
+        } catch (_: Throwable) {
+            runCatching {
                 alarmMgr.setAndAllowWhileIdle(
                     AlarmManager.ELAPSED_REALTIME_WAKEUP,
                     triggerAt,
@@ -395,11 +432,18 @@ object MarksNotificationManager {
         periods: List<SubjectPeriodInfo>,
         referenceDateIso: String?,
         todayIso: String,
-        targetMarkId: String? = null
+        targetMarkId: String? = null,
+        periodMode: String = "AUTO"
     ): SubjectPeriodInfo? {
         if (periods.isEmpty()) return null
-        val nonAggregate = periods.filterNot { isAggregatePeriodTitle(it.title) }
-        val candidates = nonAggregate.ifEmpty { periods }
+        val modeFiltered = if (SubjectSummary.periodKeywordForMode(periodMode) != null) {
+            periods.filter { SubjectSummary.matchesStudyPeriodMode(it.title, periodMode) }
+        } else {
+            periods
+        }
+        if (modeFiltered.isEmpty()) return null
+        val nonAggregate = modeFiltered.filterNot { isAggregatePeriodTitle(it.title) }
+        val candidates = nonAggregate.ifEmpty { modeFiltered }
 
         val normRefDate = MarksChangeLogStore.normalizeIsoDate(referenceDateIso)
         val normToday = MarksChangeLogStore.normalizeIsoDate(todayIso)
@@ -470,16 +514,28 @@ object MarksNotificationManager {
         referencePeriods: List<SubjectPeriodInfo> = emptyList(),
         referenceDateIso: String? = null,
         todayIso: String = LocalDate.now().toString(),
-        targetMarkId: String? = null
+        targetMarkId: String? = null,
+        periodMode: String = "AUTO"
     ): Pair<List<MarkItem>, SubjectPeriodInfo?> {
-        val ownPeriods = subj.periods
+        val hasExplicitMode = SubjectSummary.periodKeywordForMode(periodMode) != null
+        val ownPeriods = if (hasExplicitMode) {
+            subj.periods.filter { SubjectSummary.matchesStudyPeriodMode(it.title, periodMode) }
+        } else {
+            subj.periods
+        }
+        val filteredRefPeriods = if (hasExplicitMode) {
+            referencePeriods.filter { SubjectSummary.matchesStudyPeriodMode(it.title, periodMode) }
+        } else {
+            referencePeriods
+        }
         val fromOwn = ownPeriods.isNotEmpty()
-        val periods = if (fromOwn) ownPeriods else referencePeriods
+        val periods = if (fromOwn) ownPeriods else filteredRefPeriods
         val activePeriod = resolveActivePeriod(
             periods = periods,
             referenceDateIso = referenceDateIso,
             todayIso = todayIso,
-            targetMarkId = targetMarkId
+            targetMarkId = targetMarkId,
+            periodMode = periodMode
         ) ?: return subj.marks to null
 
         val pStart = MarksChangeLogStore.normalizeIsoDate(activePeriod.startDate)
@@ -613,7 +669,8 @@ object MarksNotificationManager {
         showWeighted: Boolean,
         todayIso: String = LocalDate.now().toString(),
         referencePeriods: List<SubjectPeriodInfo> = emptyList(),
-        excludeNewMarkKeys: Set<String> = emptySet()
+        excludeNewMarkKeys: Set<String> = emptySet(),
+        periodMode: String = "AUTO"
     ): SubjectAverageShift {
         val newMarkKey = MarksChangeLogStore.markUniqueKey(subj.subject, newMark)
         val (scopedMarks, period) = extractActivePeriodMarks(
@@ -621,7 +678,8 @@ object MarksNotificationManager {
             referencePeriods = referencePeriods,
             referenceDateIso = newMark.date,
             todayIso = todayIso,
-            targetMarkId = newMark.id
+            targetMarkId = newMark.id,
+            periodMode = periodMode
         )
         val scopedMap = MarksChangeLogStore.buildNormalizedMarksMap(subj.subject, scopedMarks)
         val filteredAfter = LinkedHashMap<String, MarkItem>(scopedMap.size + 1)
@@ -651,7 +709,8 @@ object MarksNotificationManager {
         newMark: MarkItem,
         showWeighted: Boolean,
         todayIso: String = LocalDate.now().toString(),
-        referencePeriods: List<SubjectPeriodInfo> = emptyList()
+        referencePeriods: List<SubjectPeriodInfo> = emptyList(),
+        periodMode: String = "AUTO"
     ): SubjectAverageShift {
         val key = MarksChangeLogStore.markUniqueKey(subj.subject, newMark)
         val (scopedMarks, period) = extractActivePeriodMarks(
@@ -659,7 +718,8 @@ object MarksNotificationManager {
             referencePeriods = referencePeriods,
             referenceDateIso = newMark.date,
             todayIso = todayIso,
-            targetMarkId = newMark.id
+            targetMarkId = newMark.id,
+            periodMode = periodMode
         )
         val scopedMap = MarksChangeLogStore.buildNormalizedMarksMap(subj.subject, scopedMarks)
         scopedMap[key] = newMark
@@ -681,7 +741,8 @@ object MarksNotificationManager {
         deletedMark: MarkItem,
         showWeighted: Boolean,
         todayIso: String = LocalDate.now().toString(),
-        referencePeriods: List<SubjectPeriodInfo> = emptyList()
+        referencePeriods: List<SubjectPeriodInfo> = emptyList(),
+        periodMode: String = "AUTO"
     ): SubjectAverageShift {
         val key = MarksChangeLogStore.markUniqueKey(subj.subject, deletedMark)
         val (scopedMarks, period) = extractActivePeriodMarks(
@@ -689,7 +750,8 @@ object MarksNotificationManager {
             referencePeriods = referencePeriods,
             referenceDateIso = deletedMark.date,
             todayIso = todayIso,
-            targetMarkId = deletedMark.id
+            targetMarkId = deletedMark.id,
+            periodMode = periodMode
         )
         val afterMap = MarksChangeLogStore.buildNormalizedMarksMap(subj.subject, scopedMarks)
         afterMap.remove(key)
@@ -934,11 +996,7 @@ object MarksNotificationManager {
             if (personId.isBlank()) return@runCatching null
             val profileId = sessionManager.profileId
 
-            val client = OkHttpClient.Builder()
-                .connectTimeout(MARK_DETAILS_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-                .readTimeout(MARK_DETAILS_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-                .callTimeout(MARK_DETAILS_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-                .build()
+            val client = markDetailsHttpClient
 
             val baseReq = Request.Builder()
                 .url("https://school.mos.ru/api/family/mobile/v1/marks/$markId?person_id=$personId")
@@ -970,16 +1028,22 @@ object MarksNotificationManager {
     }
 
     private fun buildCoreFallbackPeriods(sessionManager: SessionManager): List<SubjectPeriodInfo> {
+        val periodMode = sessionManager.studyPeriodMode
+        val hasExplicitMode = SubjectSummary.periodKeywordForMode(periodMode) != null
         return runCatching {
             sessionManager.cachedCorePeriods
                 .orEmpty()
                 .filter { it.isVacation != true }
                 .mapNotNull { cp ->
+                    val title = cp.name.orEmpty()
+                    if (hasExplicitMode && !SubjectSummary.matchesStudyPeriodMode(title, periodMode)) {
+                        return@mapNotNull null
+                    }
                     val start = MarksChangeLogStore.normalizeIsoDate(cp.beginDate)
                     val end = MarksChangeLogStore.normalizeIsoDate(cp.endDate)
                     if (start.length < 10 || end.length < 10) return@mapNotNull null
                     SubjectPeriodInfo(
-                        title = cp.name.orEmpty(),
+                        title = title,
                         startDate = start,
                         endDate = end
                     )
@@ -1040,8 +1104,16 @@ object MarksNotificationManager {
         return "bg:$normSubj|$baseVal|$normW|$normDate|$normForm"
     }
 
+    internal fun crossPathDeleteKey(markId: Long): String = "del_mid:$markId"
+
+    internal fun crossPathFinalMarkKey(subject: String, finalMark: String): String {
+        val normSubj = subject.trim().lowercase(Locale.ROOT)
+        val normVal = finalMark.trim().lowercase(Locale.ROOT)
+        return "final_x:$normSubj|$normVal"
+    }
+
     private fun stableNotificationId(dedupKey: String): Int {
-        return 5000 + abs(dedupKey.hashCode() % 10000)
+        return 5000 + ((dedupKey.hashCode() and 0x7FFFFFFF) % 10000)
     }
 
     // ==================== FULL MESH FEED EVENT PARSER ====================
@@ -1291,7 +1363,8 @@ object MarksNotificationManager {
             val lessonDateShort = if (lessonDateIso.length >= 10) {
                 MarksChangeLogStore.formatShortRuDate(lessonDateIso)
             } else null
-            val teacher = extractJsonStringField(obj, "new_teacher_name", "teacher_name")
+            val teacherRaw = extractJsonStringField(obj, "new_teacher_name", "teacher_name")
+            val teacher = ProfileNameFormatter.formatTeacherNamePatronymic(teacherRaw).ifBlank { teacherRaw.orEmpty() }
             val comment = extractJsonStringField(
                 obj,
                 "new_lesson_comment",
@@ -1515,21 +1588,20 @@ object MarksNotificationManager {
      * (без скачивания всего дневника, с обогащением средним баллом активного периода,
      * сдвигом рейтинга, гистограммой класса за работу и полным мониторингом всех событий МЭШ)
      */
-    fun pollNotificationsSearch(context: Context, sessionManager: SessionManager) = synchronized(pollLock) {
+    fun pollNotificationsSearch(context: Context, sessionManager: SessionManager) {
         if (!sessionManager.marksNotifyEnabled) return
         val nowMs = System.currentTimeMillis()
         if (nowMs < notificationsSearchBackoffUntilMs) return
+        if (nowMs - lastPollSuccessMs in 0 until MIN_POLL_GAP_MS) return
         if (ru.mesh.expressive.data.remote.MeshAntiFraudGuard.isRateLimited()) return
         val token = sessionManager.authToken?.takeIf { it.isNotBlank() } ?: return
         val studentId = sessionManager.studentId.takeIf { it > 0L } ?: return
         val profileId = sessionManager.profileId
+        if (!pollInFlight.compareAndSet(false, true)) return
 
         try {
             val region = sessionManager.getActiveRegion()
-            val client = OkHttpClient.Builder()
-                .connectTimeout(10, TimeUnit.SECONDS)
-                .readTimeout(10, TimeUnit.SECONDS)
-                .build()
+            val client = sharedBaseHttpClient
 
             var currentToken = ru.mesh.expressive.data.local.TokenUtils.normalizeRawToken(token)
             if (currentToken.isBlank()) return
@@ -1602,21 +1674,35 @@ object MarksNotificationManager {
             }
             if (code !in 200..299 || body.isBlank()) return
             notificationsSearchBackoffUntilMs = 0L
+            lastPollSuccessMs = System.currentTimeMillis()
 
             val parsed = JsonParser.parseString(body)
             val arr = when {
                 parsed.isJsonArray -> parsed.asJsonArray
-                parsed.isJsonObject && parsed.asJsonObject.has("payload") -> parsed.asJsonObject.getAsJsonArray("payload")
-                parsed.isJsonObject && parsed.asJsonObject.has("items") -> parsed.asJsonObject.getAsJsonArray("items")
+                parsed.isJsonObject -> {
+                    val rootObj = parsed.asJsonObject
+                    rootObj.get("payload")?.takeIf { it.isJsonArray }?.asJsonArray
+                        ?: rootObj.get("items")?.takeIf { it.isJsonArray }?.asJsonArray
+                        ?: return
+                }
                 else -> return
             }
 
-            val seen = LinkedHashSet(sessionManager.marksNotifySeenIds)
-            val isInitialBaseline = !sessionManager.marksNotifyBaselineInitialized
+            val (initialSeen, isInitialBaseline) = synchronized(seenIdsLock) {
+                LinkedHashSet(sessionManager.marksNotifySeenIds) to !sessionManager.marksNotifyBaselineInitialized
+            }
+            val seen = LinkedHashSet(initialSeen)
+            val newlyAddedSeen = LinkedHashSet<String>()
+            fun markSeen(key: String): Boolean {
+                val added = seen.add(key)
+                if (added) newlyAddedSeen.add(key)
+                return added
+            }
             val allowedValues = sessionManager.marksNotifyValues
             val showDetails = sessionManager.marksNotifyShowDetails
             val showGpaDelta = sessionManager.marksNotifyShowGpaDelta
             val showWeighted = sessionManager.showWeightedGpa
+            val studyPeriodMode = sessionManager.studyPeriodMode
             val todayKey = LocalDate.now().toString()
             val cachedBySubject = sessionManager.cachedSubjectSummaries
                 .orEmpty()
@@ -1630,25 +1716,34 @@ object MarksNotificationManager {
                 if (!el.isJsonObject) continue
                 val obj = el.asJsonObject
                 fun strField(key: String): String? =
-                    obj.get(key)?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString?.trim()?.takeIf { it.isNotBlank() }
+                    obj.get(key)?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.let {
+                        runCatching { it.asString }.getOrNull()
+                    }?.trim()?.takeIf { it.isNotBlank() }
                 fun longField(key: String): Long? =
                     obj.get(key)?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.let {
-                        runCatching { it.asLong }.getOrNull() ?: it.asString.trim().toLongOrNull()
+                        runCatching { it.asLong }.getOrNull() ?: runCatching { it.asString }.getOrNull()?.trim()?.toLongOrNull()
                     }
                 fun doubleField(key: String): Double? =
                     obj.get(key)?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.let {
-                        runCatching { it.asDouble }.getOrNull() ?: it.asString.trim().toDoubleOrNull()
+                        runCatching { it.asDouble }.getOrNull() ?: runCatching { it.asString }.getOrNull()?.trim()?.toDoubleOrNull()
                     }
+                fun boolField(key: String): Boolean {
+                    val prim = obj.get(key)?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asJsonPrimitive ?: return false
+                    if (prim.isBoolean) return prim.asBoolean
+                    if (prim.isNumber) return runCatching { prim.asInt != 0 }.getOrDefault(false)
+                    val s = runCatching { prim.asString }.getOrNull()?.trim().orEmpty()
+                    return s.equals("true", ignoreCase = true) || s == "1"
+                }
 
                 val eventType = strField("event_type") ?: continue
                 val dtStr = strField("datetime") ?: strField("created_at")
                 val subject = strField("subject_name") ?: "Предмет"
-                val markId = longField("new_mark_id") ?: longField("mark_id") ?: 0L
+                val markId = longField("new_mark_id") ?: longField("old_mark_id") ?: longField("mark_id") ?: 0L
                 val eventId = strField("id")
                     ?: strField("event_id")
                     ?: "${eventType}_${markId}_${dtStr.orEmpty()}_$subject"
                 if (eventId in seen) continue
-                seen.add(eventId)
+                markSeen(eventId)
 
                 if (isInitialBaseline) continue
                 if (isOlderThanDays(dtStr, 3, treatBlankAsOld = false)) continue
@@ -1662,10 +1757,8 @@ object MarksNotificationManager {
                     strField("new_mark_date") ?: strField("lesson_date") ?: strField("date") ?: dtStr
                 )
                 val oldDateIso = MarksChangeLogStore.normalizeIsoDate(strField("old_mark_date"))
-                val isPt = obj.get("new_mark_is_point")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asBoolean == true ||
-                    newValStr == "." || newValStr.endsWith(".")
-                val oldIsPt = obj.get("old_mark_is_point")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asBoolean == true ||
-                    oldValStr == "." || oldValStr.endsWith(".")
+                val isPt = boolField("new_mark_is_point") || newValStr == "." || newValStr.endsWith(".")
+                val oldIsPt = boolField("old_mark_is_point") || oldValStr == "." || oldValStr.endsWith(".")
                 val newBase = if (newValStr == ".") "" else newValStr.removeSuffix(".").removeSuffix("*").trim()
                 val oldBase = if (oldValStr == ".") "" else oldValStr.removeSuffix(".").removeSuffix("*").trim()
                 val numericVal = newBase.toIntOrNull()
@@ -1699,10 +1792,10 @@ object MarksNotificationManager {
                         val midKey = if (markId > 0L) crossPathMarkIdKey(markId, "create", newBase, newWeight) else null
                         if (midKey != null && midKey in seen) continue
                         if (midKey != null) {
-                            seen.add(midKey)
-                            seen.add(canonicalMarkStateKey("id:$markId", newBase, newWeight, markDateIso.ifBlank { todayKey }, isPt))
+                            markSeen(midKey)
+                            markSeen(canonicalMarkStateKey("id:$markId", newBase, newWeight, markDateIso.ifBlank { todayKey }, isPt))
                         } else {
-                            seen.add(bgSoftDedupKey(subject, newBase, newWeight, markDateIso.ifBlank { todayKey }, controlForm))
+                            markSeen(bgSoftDedupKey(subject, newBase, newWeight, markDateIso.ifBlank { todayKey }, controlForm))
                         }
 
                         val isRetro = MarksChangeLogStore.isRetroactiveMark(markDateIso, todayKey)
@@ -1712,11 +1805,19 @@ object MarksNotificationManager {
                                 newMark = syntheticNewMark,
                                 showWeighted = showWeighted,
                                 todayIso = todayKey,
-                                referencePeriods = corePeriods
+                                referencePeriods = corePeriods,
+                                periodMode = studyPeriodMode
                             )
                         } else null
                         val whatIfLine = if (!isPt && cachedSubj != null) {
-                            val (scoped, _) = extractActivePeriodMarks(cachedSubj, corePeriods, markDateIso, todayKey, syntheticNewMark.id)
+                            val (scoped, _) = extractActivePeriodMarks(
+                                subj = cachedSubj,
+                                referencePeriods = corePeriods,
+                                referenceDateIso = markDateIso,
+                                todayIso = todayKey,
+                                targetMarkId = syntheticNewMark.id,
+                                periodMode = studyPeriodMode
+                            )
                             val updatedMarks = if (syntheticNewMark.id.isNotBlank() && scoped.any { it.id.trim() == syntheticNewMark.id }) {
                                 scoped
                             } else {
@@ -1780,27 +1881,30 @@ object MarksNotificationManager {
 
                     "update_mark" -> {
                         if (!sessionManager.marksNotifyChanged) continue
-                        if (numericVal != null && numericVal in 2..5 && numericVal !in allowedValues) continue
 
-                        val valueChanged = oldBase.isNotBlank() && oldBase != newBase
                         val pointCorrected = oldIsPt && !isPt
+                        val pointAdded = !oldIsPt && isPt
+                        val valueChanged = oldBase.isNotBlank() && oldBase != newBase && !pointCorrected && !pointAdded
                         val weightChanged = oldWeight != null && abs(oldWeight - newWeight) >= 0.05
                         val dateChanged = oldDateIso.isNotBlank() && markDateIso.isNotBlank() && oldDateIso != markDateIso
                         // Если ничего значимого не изменилось (например, шумное событие) — не шлём «5 → 5»
-                        if (!valueChanged && !pointCorrected && !weightChanged && !dateChanged) continue
+                        if (!valueChanged && !pointCorrected && !pointAdded && !weightChanged && !dateChanged) continue
+                        if ((valueChanged || pointCorrected) && numericVal != null && numericVal in 2..5 && numericVal !in allowedValues) continue
 
                         val midKey = if (markId > 0L) crossPathMarkIdKey(markId, "update", newBase, newWeight) else null
                         if (midKey != null && midKey in seen) continue
                         if (midKey != null) {
-                            seen.add(midKey)
-                            seen.add(canonicalMarkStateKey("id:$markId", newBase, newWeight, markDateIso.ifBlank { todayKey }, isPt))
+                            markSeen(midKey)
+                            markSeen(canonicalMarkStateKey("id:$markId", newBase, newWeight, markDateIso.ifBlank { todayKey }, isPt))
                         } else {
-                            seen.add(bgSoftDedupKey(subject, newBase, newWeight, markDateIso.ifBlank { todayKey }, controlForm))
+                            markSeen(bgSoftDedupKey(subject, newBase, newWeight, markDateIso.ifBlank { todayKey }, controlForm))
                         }
 
                         val changeLines = mutableListOf<String>()
                         if (pointCorrected) {
                             changeLines.add("Точка исправлена: ${oldDisplayVal.ifBlank { "•" }} → $displayVal")
+                        } else if (pointAdded) {
+                            changeLines.add("Поставлена точка ($displayVal)")
                         } else if (valueChanged) {
                             changeLines.add("Оценка изменена: $oldDisplayVal → $displayVal")
                         }
@@ -1814,6 +1918,7 @@ object MarksNotificationManager {
 
                         val headline = when {
                             pointCorrected -> formatMarkHeadline(subject, "${oldDisplayVal.ifBlank { "•" }} → $displayVal", newWeight, controlForm)
+                            pointAdded -> formatMarkHeadline(subject, "точка $displayVal", newWeight, controlForm)
                             valueChanged -> formatMarkHeadline(subject, "$oldDisplayVal → $displayVal", newWeight, controlForm)
                             weightChanged && oldWeight != null -> "$subject: вес ×${MarksChangeLogStore.formatWeight(oldWeight)} → ×${MarksChangeLogStore.formatWeight(newWeight)}"
                             else -> "$subject: дата ${MarksChangeLogStore.formatShortRuDate(oldDateIso)} → ${MarksChangeLogStore.formatShortRuDate(markDateIso)}"
@@ -1833,7 +1938,8 @@ object MarksNotificationManager {
                                 newMark = syntheticNewMark,
                                 showWeighted = showWeighted,
                                 todayIso = todayKey,
-                                referencePeriods = corePeriods
+                                referencePeriods = corePeriods,
+                                periodMode = studyPeriodMode
                             )
                         } else null
                         val classResults = if (valueChanged || pointCorrected) maybeFetchHistogram() else null
@@ -1848,7 +1954,7 @@ object MarksNotificationManager {
                         )
                         eventsToShow.add(
                             PendingMarkNotification(
-                                channel = CHANNEL_UPDATES,
+                                channel = if (pointAdded) CHANNEL_ALERTS else CHANNEL_UPDATES,
                                 dedupKey = midKey ?: eventId,
                                 title = rich.title,
                                 shortBody = rich.shortBody,
@@ -1859,12 +1965,35 @@ object MarksNotificationManager {
 
                     "delete_mark" -> {
                         if (!sessionManager.marksNotifyChanged) continue
+                        val delMidKey = if (markId > 0L) crossPathDeleteKey(markId) else null
+                        if (delMidKey != null && delMidKey in seen) continue
+                        if (delMidKey != null) markSeen(delMidKey)
+
                         val deletedDisplay = oldDisplayVal.ifBlank { displayVal }
                         val deletedWeight = oldWeight ?: newWeight
+                        val deletedBase = oldBase.ifBlank { newBase }
+                        val deletedSynthetic = syntheticNewMark.copy(
+                            value = deletedBase.toIntOrNull() ?: 0,
+                            rawValue = oldValStr.ifBlank { newValStr },
+                            isPoint = oldIsPt || isPt,
+                            weight = deletedWeight,
+                            date = oldDateIso.ifBlank { markDateIso.ifBlank { todayKey } }
+                        )
+                        val avgShift = if (cachedSubj != null && markId > 0L) {
+                            computeSubjectAverageShiftForDeletedMark(
+                                subj = cachedSubj,
+                                deletedMark = deletedSynthetic,
+                                showWeighted = showWeighted,
+                                todayIso = todayKey,
+                                referencePeriods = corePeriods,
+                                periodMode = studyPeriodMode
+                            )
+                        } else null
                         val subtitle = "Оценка удалена: $deletedDisplay${MarksChangeLogStore.formatWeightBadge(deletedWeight)}"
                         val rich = buildRichMarkNotificationText(
                             headline = "$subject: оценка удалена",
                             subtitle = subtitle,
+                            avgShift = avgShift,
                             rankShift = cachedRankShift,
                             showDetails = showDetails,
                             showGpaDelta = showGpaDelta
@@ -1872,7 +2001,7 @@ object MarksNotificationManager {
                         eventsToShow.add(
                             PendingMarkNotification(
                                 channel = CHANNEL_UPDATES,
-                                dedupKey = if (markId > 0L) "del:$markId" else eventId,
+                                dedupKey = delMidKey ?: eventId,
                                 title = rich.title,
                                 shortBody = rich.shortBody,
                                 expandedBody = rich.expandedBody
@@ -1905,6 +2034,21 @@ object MarksNotificationManager {
                             notifyAllMeshEvents = sessionManager.marksNotifyAllMeshEvents
                         )
                         if (parsedEvent != null) {
+                            if (parsedEvent.category == MeshFeedEventCategory.FINAL_MARK) {
+                                val finalVal = extractJsonStringField(
+                                    obj,
+                                    "new_mark_value",
+                                    "new_final_mark_value",
+                                    "final_mark_value",
+                                    "mark_value",
+                                    "value"
+                                ).orEmpty()
+                                if (finalVal.isNotBlank()) {
+                                    val finalCrossKey = crossPathFinalMarkKey(subject, finalVal)
+                                    if (finalCrossKey in seen) continue
+                                    markSeen(finalCrossKey)
+                                }
+                            }
                             eventsToShow.add(
                                 PendingMarkNotification(
                                     channel = parsedEvent.channel,
@@ -1921,27 +2065,30 @@ object MarksNotificationManager {
                 }
             }
 
-            sessionManager.marksNotifySeenIds = pruneSeenIds(seen)
-            if (isInitialBaseline) {
-                sessionManager.marksNotifyBaselineInitialized = true
-                return
+            synchronized(seenIdsLock) {
+                val mergedSeen = LinkedHashSet(sessionManager.marksNotifySeenIds)
+                mergedSeen.addAll(newlyAddedSeen)
+                sessionManager.marksNotifySeenIds = pruneSeenIds(mergedSeen)
+                if (isInitialBaseline) {
+                    sessionManager.marksNotifyBaselineInitialized = true
+                }
             }
+            if (isInitialBaseline) return
 
             if (eventsToShow.isNotEmpty() && hasNotificationPermission(context) && !isQuietHoursNow(sessionManager)) {
                 deliverMarkNotifications(context, eventsToShow.take(8))
             }
-        } catch (_: Exception) {}
 
-        try {
-            val client = OkHttpClient.Builder()
-                .connectTimeout(10, TimeUnit.SECONDS)
-                .readTimeout(10, TimeUnit.SECONDS)
-                .build()
-            val latestToken = ru.mesh.expressive.data.local.TokenUtils
-                .normalizeRawToken(sessionManager.authToken)
-                .ifBlank { ru.mesh.expressive.data.local.TokenUtils.normalizeRawToken(token) }
-            pollClassmateBirthdays(context, sessionManager, client, latestToken, profileId)
-        } catch (_: Exception) {}
+            try {
+                val latestToken = ru.mesh.expressive.data.local.TokenUtils
+                    .normalizeRawToken(sessionManager.authToken)
+                    .ifBlank { ru.mesh.expressive.data.local.TokenUtils.normalizeRawToken(token) }
+                pollClassmateBirthdays(context, sessionManager, sharedBaseHttpClient, latestToken, profileId)
+            } catch (_: Exception) {}
+        } catch (_: Exception) {
+        } finally {
+            pollInFlight.set(false)
+        }
     }
 
     private fun pollClassmateBirthdays(
@@ -1953,6 +2100,9 @@ object MarksNotificationManager {
     ) {
         if (!sessionManager.marksNotifyEnabled || !sessionManager.marksNotifyBirthdays) return
         if (!hasNotificationPermission(context) || isQuietHoursNow(sessionManager)) return
+        if (ru.mesh.expressive.data.remote.MeshAntiFraudGuard.isRateLimited()) return
+        val region = sessionManager.getActiveRegion()
+        if (region.isGosuslugiProvider) return
         val classUid = sessionManager.classUid.takeIf { it.isNotBlank() } ?: return
         val todayStr = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
         if (sessionManager.marksNotifyLastBirthdayDate == todayStr) return
@@ -1965,17 +2115,19 @@ object MarksNotificationManager {
             })
         }
         val reqBody = payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
-        val searchUrl = ru.mesh.expressive.data.remote.RegionRegistry.rewriteUrl(
-            "https://school.mos.ru/api/gamification/v1/persons/search"
-        )
-        val req = Request.Builder()
-            .url(searchUrl)
+        val baseReq = Request.Builder()
+            .url("https://school.mos.ru/api/gamification/v1/persons/search")
             .post(reqBody)
             .addHeader("Authorization", "Bearer $token")
             .addHeader("Profile-id", profileId)
-            .addHeader("X-Mes-Subsystem", ru.mesh.expressive.data.remote.RegionRegistry.currentRegion.mesSubsystem)
+            .addHeader("X-Mes-Subsystem", region.mesSubsystem)
             .addHeader("client-type", "diary-mobile")
             .build()
+        val req = ru.mesh.expressive.data.remote.MeshNetworkClient.applyRegionAndAuthHeaders(
+            request = baseReq,
+            region = region,
+            collegeRoleId = ru.mesh.expressive.data.remote.RegionRegistry.collegeRoleId
+        )
 
         val body = client.newCall(req).execute().use { resp ->
             val text = resp.body?.string().orEmpty()
@@ -1990,11 +2142,16 @@ object MarksNotificationManager {
         val birthdayNames = parsed.asJsonArray.mapNotNull { el ->
             if (!el.isJsonObject) return@mapNotNull null
             val obj = el.asJsonObject
-            if (obj.get("isBirthdayToday")?.asBoolean != true) return@mapNotNull null
-            val gamifId = obj.get("gamificationId")?.asString.orEmpty()
+            val isBday = obj.get("isBirthdayToday")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }
+                ?.let { runCatching { it.asBoolean }.getOrDefault(false) } == true
+            if (!isBday) return@mapNotNull null
+            val gamifId = obj.get("gamificationId")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }
+                ?.let { runCatching { it.asString }.getOrNull() }.orEmpty()
             if (myGamifId.isNotEmpty() && gamifId == myGamifId) return@mapNotNull null
-            val firstName = obj.get("firstName")?.asString.orEmpty()
-            val lastName = obj.get("lastName")?.asString.orEmpty()
+            val firstName = obj.get("firstName")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }
+                ?.let { runCatching { it.asString }.getOrNull() }.orEmpty()
+            val lastName = obj.get("lastName")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }
+                ?.let { runCatching { it.asString }.getOrNull() }.orEmpty()
             "$firstName $lastName".trim().takeIf { it.isNotBlank() }
         }
 
@@ -2125,7 +2282,7 @@ object MarksNotificationManager {
         sessionManager: SessionManager,
         oldSummaries: List<SubjectSummary>,
         newSummaries: List<SubjectSummary>
-    ) = synchronized(pollLock) {
+    ) {
         if (oldSummaries.isEmpty() || newSummaries.isEmpty()) return
 
         runCatching {
@@ -2142,13 +2299,28 @@ object MarksNotificationManager {
 
         ensureChannels(context)
 
-        val oldBySubjKey = oldSummaries.associateBy { MarksChangeLogStore.subjectKey(it) }
-        val isPartialSubjectsSync = oldSummaries.size >= 3 && newSummaries.size * 2 < oldSummaries.size
+        val oldBySubjKey = MarksChangeLogStore.mergeSubjectsByKey(oldSummaries)
+        val newBySubjKey = MarksChangeLogStore.mergeSubjectsByKey(newSummaries)
+        val isPartialSubjectsSync = oldBySubjKey.size >= 3 && newBySubjKey.size * 2 < oldBySubjKey.size
         val allowedValues = sessionManager.marksNotifyValues
         val showDetails = sessionManager.marksNotifyShowDetails
         val showGpaDelta = sessionManager.marksNotifyShowGpaDelta
         val showWeighted = sessionManager.showWeightedGpa
-        val seen = LinkedHashSet(sessionManager.marksNotifySeenIds)
+        val studyPeriodMode = sessionManager.studyPeriodMode
+        val seen = synchronized(seenIdsLock) { LinkedHashSet(sessionManager.marksNotifySeenIds) }
+        val newlyAddedSeen = LinkedHashSet<String>()
+        val removedSeen = HashSet<String>()
+        fun markSeen(key: String): Boolean {
+            val added = seen.add(key)
+            if (added) newlyAddedSeen.add(key)
+            return added
+        }
+        fun unmarkSeen(key: String) {
+            if (seen.remove(key)) {
+                newlyAddedSeen.remove(key)
+                removedSeen.add(key)
+            }
+        }
         val todayKey = LocalDate.now().toString()
         val corePeriods = buildCoreFallbackPeriods(sessionManager)
         val cachedRankShift = resolveCachedClassRankShift(context, sessionManager)
@@ -2164,8 +2336,7 @@ object MarksNotificationManager {
             return fetchClassResultsBestEffort(sessionManager, idLong)
         }
 
-        for (newSubj in newSummaries) {
-            val subjKey = MarksChangeLogStore.subjectKey(newSubj)
+        for ((subjKey, newSubj) in newBySubjKey) {
             val oldSubj = oldBySubjKey[subjKey]
             val oldMarksMap = oldSubj?.marks?.let { MarksChangeLogStore.buildNormalizedMarksMap(newSubj.subject, it) }.orEmpty()
             val newMarksMap = MarksChangeLogStore.buildNormalizedMarksMap(newSubj.subject, newSubj.marks)
@@ -2196,14 +2367,14 @@ object MarksNotificationManager {
                     // Кросс-путь дедупликация с pollNotificationsSearch (не роняем две разные оценки за один день!)
                     if (stateKey in seen || (createMidKey != null && createMidKey in seen)) continue
                     if (bgKey in seen) {
-                        seen.remove(bgKey)
-                        seen.add(stateKey)
-                        if (createMidKey != null) seen.add(createMidKey)
+                        unmarkSeen(bgKey)
+                        markSeen(stateKey)
+                        if (createMidKey != null) markSeen(createMidKey)
                         continue
                     }
 
-                    seen.add(stateKey)
-                    if (createMidKey != null) seen.add(createMidKey)
+                    markSeen(stateKey)
+                    if (createMidKey != null) markSeen(createMidKey)
 
                     if (isBulkNewSubject) continue
                     // Если предмет абсолютно новый — игнорируем старые архивные оценки > 3 дней.
@@ -2223,12 +2394,20 @@ object MarksNotificationManager {
                             showWeighted = showWeighted,
                             todayIso = todayKey,
                             referencePeriods = refPeriods,
-                            excludeNewMarkKeys = remainingNewKeys
+                            excludeNewMarkKeys = remainingNewKeys,
+                            periodMode = studyPeriodMode
                         )
                     } else null
 
                     val whatIfLine = if (!isPt) {
-                        val (scoped, _) = extractActivePeriodMarks(newSubj, refPeriods, normDate, todayKey, mark.id)
+                        val (scoped, _) = extractActivePeriodMarks(
+                            subj = newSubj,
+                            referencePeriods = refPeriods,
+                            referenceDateIso = normDate,
+                            todayIso = todayKey,
+                            targetMarkId = mark.id,
+                            periodMode = studyPeriodMode
+                        )
                         val stepMarks = scoped.filter { MarksChangeLogStore.markUniqueKey(newSubj.subject, it) !in remainingNewKeys }
                         val (wSum, wTot) = computeWeightedSumAndTotalWeightClean(stepMarks, showWeighted, todayKey)
                         MarkWhatIfCalculator.formatWhatIfGpaNotificationLine(wSum, wTot)
@@ -2321,13 +2500,13 @@ object MarksNotificationManager {
                     val updateMidKey = if (markIdLong > 0L) crossPathMarkIdKey(markIdLong, "update", baseVal, normWeight) else null
                     if (stateKey in seen || (updateMidKey != null && updateMidKey in seen)) continue
                     if (bgKey in seen) {
-                        seen.remove(bgKey)
-                        seen.add(stateKey)
-                        if (updateMidKey != null) seen.add(updateMidKey)
+                        unmarkSeen(bgKey)
+                        markSeen(stateKey)
+                        if (updateMidKey != null) markSeen(updateMidKey)
                         continue
                     }
-                    seen.add(stateKey)
-                    if (updateMidKey != null) seen.add(updateMidKey)
+                    markSeen(stateKey)
+                    if (updateMidKey != null) markSeen(updateMidKey)
 
                     val numericVal = baseVal.toIntOrNull()
                     if (valueChanged && numericVal != null && numericVal in 2..5 && numericVal !in allowedValues) continue
@@ -2371,12 +2550,20 @@ object MarksNotificationManager {
                             newMark = mark,
                             showWeighted = showWeighted,
                             todayIso = todayKey,
-                            referencePeriods = refPeriods
+                            referencePeriods = refPeriods,
+                            periodMode = studyPeriodMode
                         )
                     } else null
 
                     val whatIfLine = if (!isPt && (valueChanged || weightChanged || isPointTransitionToGrade)) {
-                        val (scoped, _) = extractActivePeriodMarks(newSubj, refPeriods, normDate, todayKey, mark.id)
+                        val (scoped, _) = extractActivePeriodMarks(
+                            subj = newSubj,
+                            referencePeriods = refPeriods,
+                            referenceDateIso = normDate,
+                            todayIso = todayKey,
+                            targetMarkId = mark.id,
+                            periodMode = studyPeriodMode
+                        )
                         val (wSum, wTot) = computeWeightedSumAndTotalWeightClean(scoped, showWeighted, todayKey)
                         MarkWhatIfCalculator.formatWhatIfGpaNotificationLine(wSum, wTot)
                     } else ""
@@ -2418,7 +2605,11 @@ object MarksNotificationManager {
                 for ((key, oldMark) in oldMarksMap) {
                     if (key in newMarksMap) continue
                     val delKey = "del:$subjKey|$key"
-                    if (!seen.add(delKey)) continue
+                    val oldMarkIdLong = oldMark.id.trim().toLongOrNull() ?: 0L
+                    val delMidKey = if (oldMarkIdLong > 0L) crossPathDeleteKey(oldMarkIdLong) else null
+                    if (delKey in seen || (delMidKey != null && delMidKey in seen)) continue
+                    markSeen(delKey)
+                    if (delMidKey != null) markSeen(delMidKey)
 
                     val oldDisplay = MarksChangeLogStore.formatMarkValue(oldMark)
                     val oldWeightPart = MarksChangeLogStore.formatWeightBadge(oldMark.weight)
@@ -2427,7 +2618,8 @@ object MarksNotificationManager {
                         deletedMark = oldMark,
                         showWeighted = showWeighted,
                         todayIso = todayKey,
-                        referencePeriods = refPeriods
+                        referencePeriods = refPeriods,
+                        periodMode = studyPeriodMode
                     )
                     val rich = buildRichMarkNotificationText(
                         headline = "${newSubj.subject}: оценка удалена",
@@ -2441,7 +2633,7 @@ object MarksNotificationManager {
                     events.add(
                         PendingMarkNotification(
                             channel = CHANNEL_UPDATES,
-                            dedupKey = delKey,
+                            dedupKey = delMidKey ?: delKey,
                             title = rich.title,
                             shortBody = rich.shortBody,
                             expandedBody = rich.expandedBody
@@ -2453,8 +2645,17 @@ object MarksNotificationManager {
             // 3. Итоговая оценка
             if (sessionManager.marksNotifyFinal && !newSubj.finalMark.isNullOrBlank() && newSubj.finalMark != oldSubj?.finalMark) {
                 val finalKey = "final:${subjKey}|${newSubj.finalMark.trim()}"
-                if (seen.add(finalKey)) {
-                    val (scopedMarks, period) = extractActivePeriodMarks(newSubj, refPeriods, todayKey, todayKey)
+                val finalCrossKey = crossPathFinalMarkKey(newSubj.subject, newSubj.finalMark)
+                if (finalKey !in seen && finalCrossKey !in seen) {
+                    markSeen(finalKey)
+                    markSeen(finalCrossKey)
+                    val (scopedMarks, period) = extractActivePeriodMarks(
+                        subj = newSubj,
+                        referencePeriods = refPeriods,
+                        referenceDateIso = todayKey,
+                        todayIso = todayKey,
+                        periodMode = studyPeriodMode
+                    )
                     val periodAvg = computePeriodAverage(scopedMarks, showWeighted, todayKey)
                     val avgShift = SubjectAverageShift(beforeAvg = null, afterAvg = periodAvg, periodTitle = period?.title)
                     val rich = buildRichMarkNotificationText(
@@ -2467,7 +2668,7 @@ object MarksNotificationManager {
                     events.add(
                         PendingMarkNotification(
                             channel = CHANNEL_ALERTS,
-                            dedupKey = finalKey,
+                            dedupKey = finalCrossKey,
                             title = rich.title,
                             shortBody = rich.shortBody,
                             expandedBody = rich.expandedBody
@@ -2476,7 +2677,12 @@ object MarksNotificationManager {
                 }
             }
         }
-        sessionManager.marksNotifySeenIds = pruneSeenIds(seen)
+        synchronized(seenIdsLock) {
+            val mergedSeen = LinkedHashSet(sessionManager.marksNotifySeenIds)
+            mergedSeen.removeAll(removedSeen)
+            mergedSeen.addAll(newlyAddedSeen)
+            sessionManager.marksNotifySeenIds = pruneSeenIds(mergedSeen)
+        }
 
         // 4. Напоминание об истекающих точках (раз в день)
         if (sessionManager.marksNotifyPointExpiring) {
@@ -2527,7 +2733,7 @@ object MarksNotificationManager {
             }
             val pi = PendingIntent.getActivity(
                 context,
-                abs(targetTab.hashCode()) % 4000,
+                (targetTab.hashCode() and 0x7FFFFFFF) % 4000,
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )

@@ -15,22 +15,28 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
+import androidx.compose.material.icons.automirrored.rounded.ShowChart
+import androidx.compose.material.icons.automirrored.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Calculate
+import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.CompareArrows
 import androidx.compose.material.icons.rounded.EmojiEvents
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.ShowChart
 import androidx.compose.material.icons.rounded.Spa
 import androidx.compose.material.icons.rounded.Star
-import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -79,18 +85,23 @@ import ru.mesh.expressive.feature.marks.RatingDeltaPeriod
 import ru.mesh.expressive.feature.marks.StudentHistoryChangeEvent
 import ru.mesh.expressive.feature.marks.SubjectMarksDeanonResult
 import ru.mesh.expressive.ui.components.ClassmateDiarySheet
+import ru.mesh.expressive.ui.components.ClassmateDuelEngine
+import ru.mesh.expressive.ui.components.ClassmateDuelSheet
 import ru.mesh.expressive.ui.components.ExpressiveEmptyState
 import ru.mesh.expressive.ui.components.ExpressivePullToRefreshBox
 import ru.mesh.expressive.ui.components.M3ConnectedButtonGroup
 import ru.mesh.expressive.ui.components.cardBackdropBlur
 import ru.mesh.expressive.ui.components.privacyCategoryBlur
+import ru.mesh.expressive.ui.components.rememberExpressiveHaptics
 import ru.mesh.expressive.ui.theme.*
 import ru.mesh.expressive.ui.viewmodel.MainTab
 import ru.mesh.expressive.ui.viewmodel.MeshMainViewModel
 import ru.mesh.expressive.ui.viewmodel.RatingPeriodMode
 import ru.mesh.expressive.util.RatingHistoryStore
 import ru.mesh.expressive.util.WeeklyRankPoint
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneOffset
 import java.util.Locale
 
 val CLASSMATE_DIARY_AVAILABLE_DATE: LocalDate = LocalDate.of(2027, 9, 1)
@@ -102,6 +113,139 @@ val CLASSMATE_DIARY_AVAILABLE_DATE: LocalDate = LocalDate.of(2027, 9, 1)
 fun isClassmateDiaryAvailableForCurrentAcademicYear(
     today: LocalDate = LocalDate.now()
 ): Boolean = !today.isBefore(CLASSMATE_DIARY_AVAILABLE_DATE)
+
+private val ARCHIVE_ISO_DATE_REGEX = Regex("^\\d{4}-\\d{2}-\\d{2}$")
+
+data class ArchiveVsTodayDiff(
+    val liveRank: Int,
+    val liveAvg: Double,
+    val rankDiffVsToday: Int,
+    val avgDiffVsToday: Double,
+    val formattedLabel: String
+)
+
+data class ArchiveMonthGroup(
+    val yearMonthKey: String,
+    val title: String,
+    val datesDesc: List<String>
+)
+
+/**
+ * Возвращает предыдущую доступную сохранённую дату строго раньше [currentDateIso]
+ * (или последнюю сохранённую дату строго раньше [todayIso], если сейчас открыт live-режим «Сегодня»).
+ */
+fun prevAvailableDate(
+    storedDatesAsc: List<String>,
+    currentDateIso: String?,
+    todayIso: String = LocalDate.now().toString()
+): String? {
+    val cleanDates = storedDatesAsc
+        .asSequence()
+        .map { it.substringBefore("T").trim() }
+        .filter { ARCHIVE_ISO_DATE_REGEX.matches(it) }
+        .distinct()
+        .sorted()
+        .toList()
+    if (cleanDates.isEmpty()) return null
+    val anchor = currentDateIso?.substringBefore("T")?.trim()?.takeIf { ARCHIVE_ISO_DATE_REGEX.matches(it) }
+        ?: todayIso.substringBefore("T").trim()
+    return cleanDates.lastOrNull { it < anchor }
+}
+
+/**
+ * Возвращает следующую доступную сохранённую дату строго позже [currentDateIso] и строго раньше [todayIso].
+ * Возвращает `null`, если пора вернуться к live-режиму «Сегодня» (или уже открыт live-режим).
+ */
+fun nextAvailableDate(
+    storedDatesAsc: List<String>,
+    currentDateIso: String?,
+    todayIso: String = LocalDate.now().toString()
+): String? {
+    val anchor = currentDateIso?.substringBefore("T")?.trim()?.takeIf { ARCHIVE_ISO_DATE_REGEX.matches(it) }
+        ?: return null
+    val cleanToday = todayIso.substringBefore("T").trim()
+    return storedDatesAsc
+        .asSequence()
+        .map { it.substringBefore("T").trim() }
+        .filter { ARCHIVE_ISO_DATE_REGEX.matches(it) }
+        .distinct()
+        .sorted()
+        .firstOrNull { it > anchor && it < cleanToday }
+}
+
+/**
+ * Считает разницу места и балла между архивным снимком и текущим рейтингом «сегодня».
+ * Положительный [ArchiveVsTodayDiff.rankDiffVsToday] означает рост к сегодняшнему дню (например, #5 → #3 => +2).
+ */
+fun computeArchiveVsTodayDiff(
+    archiveItem: AcademicClassRankItem,
+    liveItem: AcademicClassRankItem?
+): ArchiveVsTodayDiff? {
+    if (liveItem == null) return null
+    val liveRank = liveItem.rankPlace
+    val archiveRank = archiveItem.rankPlace
+    if (liveRank <= 0) return null
+    val rankDiff = if (archiveRank > 0) archiveRank - liveRank else 0
+    val avgDiff = if (liveItem.averageMark.isFinite() && liveItem.averageMark > 0.0 &&
+        archiveItem.averageMark.isFinite() && archiveItem.averageMark > 0.0
+    ) {
+        liveItem.averageMark - archiveItem.averageMark
+    } else {
+        0.0
+    }
+    val label = when {
+        archiveRank <= 0 -> "сейчас #$liveRank"
+        rankDiff > 0 -> "сейчас #$liveRank (+$rankDiff)"
+        rankDiff < 0 -> "сейчас #$liveRank ($rankDiff)"
+        else -> "сейчас #$liveRank"
+    }
+    return ArchiveVsTodayDiff(
+        liveRank = liveRank,
+        liveAvg = liveItem.averageMark,
+        rankDiffVsToday = rankDiff,
+        avgDiffVsToday = avgDiff,
+        formattedLabel = label
+    )
+}
+
+/**
+ * Группирует сохранённые ISO-даты (`YYYY-MM-DD`) по месяцам (`YYYY-MM`) от новых к старым.
+ */
+fun groupArchiveDatesByMonth(storedDates: Collection<String>): List<ArchiveMonthGroup> {
+    val cleanDesc = storedDates
+        .asSequence()
+        .map { it.substringBefore("T").trim() }
+        .filter { ARCHIVE_ISO_DATE_REGEX.matches(it) }
+        .distinct()
+        .sortedDescending()
+        .toList()
+    if (cleanDesc.isEmpty()) return emptyList()
+
+    val monthNames = arrayOf(
+        "Январь", "Февраль", "Март", "Апрель", "Май", "Июнь",
+        "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"
+    )
+    return cleanDesc
+        .groupBy { it.substring(0, 7) }
+        .entries
+        .sortedByDescending { it.key }
+        .map { (ym, dates) ->
+            val parts = ym.split("-")
+            val year = parts.getOrNull(0).orEmpty()
+            val monthIdx = (parts.getOrNull(1)?.toIntOrNull() ?: 1).coerceIn(1, 12) - 1
+            ArchiveMonthGroup(
+                yearMonthKey = ym,
+                title = "${monthNames[monthIdx]} $year",
+                datesDesc = dates
+            )
+        }
+}
+
+private fun formatFullIsoDate(iso: String): String {
+    val clean = iso.substringBefore("T").trim()
+    val parts = clean.split("-")
+    return if (parts.size == 3) "${parts[2]}.${parts[1]}.${parts[0]}" else clean
+}
 
 private data class RatingGapPill(
     val text: String,
@@ -207,9 +351,9 @@ private fun computeRatingGapAnalytics(
     rankChange: Int,
     isAntiStressMode: Boolean
 ): RatingGapAnalytics {
-    val ratedPeers = currentRanks.filter { it.averageMark > 0.0 }
-    val classAvg = if (ratedPeers.isNotEmpty()) ratedPeers.map { it.averageMark }.average() else null
-    if (effectiveClassRank <= 0 || effectiveAvg <= 0.0 || ratedPeers.isEmpty()) {
+    val ratedPeers = currentRanks.filter { it.averageMark.isFinite() && it.averageMark > 0.0 }
+    val classAvg = if (ratedPeers.isNotEmpty()) ratedPeers.map { it.averageMark }.average().takeIf { it.isFinite() } else null
+    if (effectiveClassRank <= 0 || !effectiveAvg.isFinite() || effectiveAvg <= 0.0 || ratedPeers.isEmpty()) {
         return RatingGapAnalytics(
             pills = emptyList(),
             classAverage = classAvg,
@@ -331,6 +475,7 @@ fun RatingScreen(viewModel: MeshMainViewModel) {
     val isRefreshing by viewModel.isRefreshing.collectAsState()
     val isAntiStressMode by viewModel.isAntiStressMode.collectAsState()
     val showWeightedGpa by viewModel.showWeightedGpa.collectAsState()
+    val studyPeriodMode by viewModel.studyPeriodMode.collectAsState()
 
     val subjectSummaries by viewModel.subjectSummaries.collectAsState()
     val weekSchedule by viewModel.weekSchedule.collectAsState()
@@ -338,6 +483,10 @@ fun RatingScreen(viewModel: MeshMainViewModel) {
     val selectedRatingSubjectId by viewModel.selectedRatingSubjectId.collectAsState()
     val subjectAcademicRanks by viewModel.subjectAcademicRanks.collectAsState()
     val isSubjectRankLoading by viewModel.isSubjectRankLoading.collectAsState()
+    val selectedRatingArchiveDate by viewModel.selectedRatingArchiveDate.collectAsState()
+    val archiveRatingRanks by viewModel.archiveRatingRanks.collectAsState()
+    val isArchiveRatingLoading by viewModel.isArchiveRatingLoading.collectAsState()
+    val archiveRatingError by viewModel.archiveRatingError.collectAsState()
     val ratingPeriodMode by viewModel.ratingPeriodMode.collectAsState()
     val lastRatingUpdatedMs by viewModel.lastRatingUpdatedMs.collectAsState()
     val ratingBackfillProgress by viewModel.ratingBackfillProgress.collectAsState()
@@ -345,6 +494,7 @@ fun RatingScreen(viewModel: MeshMainViewModel) {
     val gamificationProfile by viewModel.gamificationProfile.collectAsState()
     val starLeaders by viewModel.starLeaders.collectAsState()
     val context = LocalContext.current
+    val haptics = rememberExpressiveHaptics()
     var showGpaInfoDialog by remember { mutableStateOf(false) }
     var weeklyHistory by remember { mutableStateOf(RatingHistoryStore.listHistory(context)) }
     var deltaStoreVersion by remember { mutableStateOf(0) }
@@ -356,8 +506,15 @@ fun RatingScreen(viewModel: MeshMainViewModel) {
             deltaStoreVersion += 1
         }
     }
+    LaunchedEffect(archiveRatingRanks, selectedRatingArchiveDate) {
+        if (selectedRatingArchiveDate != null && archiveRatingRanks.isNotEmpty()) {
+            deltaStoreVersion += 1
+        }
+    }
+    var showArchiveDateSheet by remember { mutableStateOf(false) }
     var showClassDeltasSheet by remember { mutableStateOf(false) }
     var selectedDeltaClassmate by remember { mutableStateOf<AcademicClassRankItem?>(null) }
+    var selectedDuelClassmate by remember { mutableStateOf<AcademicClassRankItem?>(null) }
     var selectedDiaryClassmate by remember { mutableStateOf<AcademicClassRankItem?>(null) }
     val uiScope = rememberCoroutineScope()
     var isScanningAllSubjects by remember { mutableStateOf(false) }
@@ -390,14 +547,14 @@ fun RatingScreen(viewModel: MeshMainViewModel) {
         }
     }
 
-    val currentRanks = remember(rawRanks, effectiveRatingPeriodMode) {
+    val liveRanks = remember(rawRanks, effectiveRatingPeriodMode) {
         if (effectiveRatingPeriodMode == RatingPeriodMode.MONTH) {
             rawRanks
-                .filter { it.averageMark30 > 0.0 || it.rankPlace30 > 0 }
+                .filter { (it.averageMark30.isFinite() && it.averageMark30 > 0.0) || it.rankPlace30 > 0 }
                 .map { item ->
                     item.copy(
                         rankPlace = item.rankPlace30,
-                        averageMark = item.averageMark30,
+                        averageMark = item.averageMark30.takeIf { it.isFinite() } ?: 0.0,
                         rankStatus = item.rankStatus30
                     )
                 }
@@ -409,6 +566,26 @@ fun RatingScreen(viewModel: MeshMainViewModel) {
         } else {
             rawRanks
         }
+    }
+
+    val isViewingArchive = selectedRatingArchiveDate != null
+    val currentRanks = if (isViewingArchive) archiveRatingRanks else liveRanks
+    val liveRanksByKey = remember(liveRanks) {
+        liveRanks.associateBy { ClassmateRatingDeltaStore.studentKey(it) }
+    }
+    val todayIso = remember { LocalDate.now().toString() }
+    val storedArchiveDatesAsc = remember(deltaStoreVersion, activeDeltaPeriod, activeSubjectKey) {
+        ClassmateRatingDeltaStore.getStoredDates(
+            context = context,
+            period = activeDeltaPeriod,
+            subjectKey = activeSubjectKey
+        ).sorted()
+    }
+    val prevArchiveDate = remember(storedArchiveDatesAsc, selectedRatingArchiveDate, todayIso) {
+        prevAvailableDate(storedArchiveDatesAsc, selectedRatingArchiveDate, todayIso)
+    }
+    val nextArchiveDate = remember(storedArchiveDatesAsc, selectedRatingArchiveDate, todayIso) {
+        nextAvailableDate(storedArchiveDatesAsc, selectedRatingArchiveDate, todayIso)
     }
 
     val unratedStudents = remember(classmates, currentRanks) {
@@ -429,11 +606,11 @@ fun RatingScreen(viewModel: MeshMainViewModel) {
     val effectiveClassRank = myRankItem?.rankPlace?.takeIf { it > 0 }
         ?: if (selectedRatingSubjectId == null) rating.classRank else 0
     val effectiveAvg = when (effectiveRatingPeriodMode) {
-        RatingPeriodMode.MONTH -> myRankItem?.averageMark?.takeIf { it > 0.0 }
-            ?: myRankItem?.averageMark30?.takeIf { it > 0.0 }
+        RatingPeriodMode.MONTH -> myRankItem?.averageMark?.takeIf { it.isFinite() && it > 0.0 }
+            ?: myRankItem?.averageMark30?.takeIf { it.isFinite() && it > 0.0 }
             ?: 0.0
-        else -> myRankItem?.averageMark?.takeIf { it > 0.0 }
-            ?: (rating.score / 20.0).takeIf { selectedRatingSubjectId == null && it > 0.0 }
+        else -> myRankItem?.averageMark?.takeIf { it.isFinite() && it > 0.0 }
+            ?: (rating.score / 20.0).takeIf { selectedRatingSubjectId == null && it.isFinite() && it > 0.0 }
             ?: 0.0
     }
     val effectiveRankChange = if (myRankItem != null) {
@@ -461,13 +638,13 @@ fun RatingScreen(viewModel: MeshMainViewModel) {
         selectedRatingSubjectId?.let { id -> subjectSummaries.find { it.subjectId == id } }
     }
 
-    LaunchedEffect(currentRanks, rawRanks, activeDeltaPeriod, activeSubjectKey) {
-        if (currentRanks.isNotEmpty()) {
+    LaunchedEffect(liveRanks, rawRanks, activeDeltaPeriod, activeSubjectKey) {
+        if (liveRanks.isNotEmpty()) {
             ClassmateRatingDeltaStore.recordSnapshot(
                 context = context,
                 period = activeDeltaPeriod,
                 subjectKey = activeSubjectKey,
-                ranks = currentRanks
+                ranks = liveRanks
             )
             if (activeDeltaPeriod != RatingDeltaPeriod.MONTH) {
                 val monthRanks = rawRanks.filter { it.averageMark30 > 0.0 || it.rankPlace30 > 0 }
@@ -700,9 +877,10 @@ fun RatingScreen(viewModel: MeshMainViewModel) {
 
     val overallMyRankItem = remember(academicRanks) { academicRanks.find { it.isCurrentUser } }
     val overallClassRank = overallMyRankItem?.rankPlace?.takeIf { it > 0 } ?: rating.classRank
-    val overallAvg = overallMyRankItem?.averageMark?.takeIf { it > 0.0 }
-        ?: (rating.score / 20.0).takeIf { it > 0.0 }
-        ?: effectiveAvg
+    val overallAvg = overallMyRankItem?.averageMark?.takeIf { it.isFinite() && it > 0.0 }
+        ?: (rating.score / 20.0).takeIf { it.isFinite() && it > 0.0 }
+        ?: effectiveAvg.takeIf { it.isFinite() && it > 0.0 }
+        ?: 0.0
 
     LaunchedEffect(overallClassRank, overallAvg) {
         if (overallClassRank > 0) {
@@ -798,7 +976,7 @@ fun RatingScreen(viewModel: MeshMainViewModel) {
                                             )
                                     )
                                 } else if (selectedSubjectSummary != null) {
-                                    val subjJournalAvg = selectedSubjectSummary.getCurrentPeriodAverage(showWeightedGpa)
+                                    val subjJournalAvg = selectedSubjectSummary.getCurrentPeriodAverage(showWeightedGpa, periodMode = studyPeriodMode)
                                     if (subjJournalAvg > 0.0) {
                                         Text(
                                             text = "Ваш балл в журнале (${selectedSubjectSummary.subject}): ${String.format(Locale.US, "%.2f", subjJournalAvg)}",
@@ -956,7 +1134,7 @@ fun RatingScreen(viewModel: MeshMainViewModel) {
                                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                                             ) {
                                                 Icon(
-                                                    imageVector = if (pill.isAchievement) Icons.Rounded.EmojiEvents else Icons.Rounded.TrendingUp,
+                                                    imageVector = if (pill.isAchievement) Icons.Rounded.EmojiEvents else Icons.AutoMirrored.Rounded.TrendingUp,
                                                     contentDescription = null,
                                                     tint = contentCol,
                                                     modifier = Modifier.size(14.dp)
@@ -1149,6 +1327,109 @@ fun RatingScreen(viewModel: MeshMainViewModel) {
                 )
             }
 
+            // 1.4. Archive Date Control Bar («Архив рейтингов»)
+            item {
+                RatingArchiveDateBar(
+                    selectedDateIso = selectedRatingArchiveDate,
+                    storedDatesCount = storedArchiveDatesAsc.size,
+                    canStepPrev = prevArchiveDate != null,
+                    canStepNext = isViewingArchive,
+                    onStepPrev = {
+                        prevArchiveDate?.let { prev ->
+                            haptics.tap()
+                            viewModel.selectRatingArchiveDate(
+                                dateIso = prev,
+                                period = activeDeltaPeriod,
+                                subjectId = selectedRatingSubjectId
+                            )
+                        }
+                    },
+                    onOpenPickerSheet = {
+                        haptics.tap()
+                        showArchiveDateSheet = true
+                    },
+                    onStepNext = {
+                        if (isViewingArchive) {
+                            haptics.tap()
+                            viewModel.selectRatingArchiveDate(
+                                dateIso = nextArchiveDate,
+                                period = activeDeltaPeriod,
+                                subjectId = selectedRatingSubjectId
+                            )
+                        }
+                    }
+                )
+            }
+
+            if (selectedRatingArchiveDate != null) {
+                item {
+                    val archiveDateLabel = formatFullIsoDate(selectedRatingArchiveDate!!)
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .cardBackdropBlur(ExpressiveCardShape),
+                        shape = ExpressiveCardShape,
+                        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f)
+                        )
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.History,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Column {
+                                    Text(
+                                        text = "Архив за $archiveDateLabel",
+                                        style = MaterialTheme.typography.titleSmall.copy(
+                                            fontFeatureSettings = "tnum"
+                                        ),
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                                    )
+                                    Text(
+                                        text = archiveRatingError ?: "Сравнение позиций с текущим рейтингом",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Surface(
+                                onClick = {
+                                    haptics.tap()
+                                    viewModel.selectRatingArchiveDate(null)
+                                },
+                                shape = PillShape,
+                                color = MaterialTheme.colorScheme.primary
+                            ) {
+                                Text(
+                                    text = "К сегодня",
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             // 1.5. Rating Period Selector (Полугодие / Месяц / Год) — только для общего рейтинга;
             // по отдельным предметам МЭШ отдаёт только годовой рейтинг.
             if (selectedRatingSubjectId == null) {
@@ -1311,7 +1592,7 @@ fun RatingScreen(viewModel: MeshMainViewModel) {
             }
 
             // 3. Leaderboard List
-            if (isSubjectRankLoading) {
+            if (isSubjectRankLoading || (isViewingArchive && isArchiveRatingLoading)) {
                 item {
                     Box(
                         modifier = Modifier
@@ -1328,7 +1609,51 @@ fun RatingScreen(viewModel: MeshMainViewModel) {
                 }
             } else if (currentRanks.isEmpty()) {
                 item {
-                    if (selectedRatingSubjectId != null) {
+                    if (isViewingArchive) {
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .cardBackdropBlur(ExpressiveCardShape),
+                            shape = ExpressiveCardShape,
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "Нет снимка за ${formatFullIsoDate(selectedRatingArchiveDate.orEmpty())}",
+                                    style = MaterialTheme.typography.titleMedium.copy(
+                                        fontFeatureSettings = "tnum"
+                                    ),
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = archiveRatingError
+                                        ?: "Сервер МЭШ не вернул рейтинг класса за выбранную дату.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                FilledTonalButton(
+                                    onClick = {
+                                        haptics.tap()
+                                        viewModel.selectRatingArchiveDate(null)
+                                    },
+                                    shape = PillShape
+                                ) {
+                                    Text(
+                                        text = "Вернуться к сегодня",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+                    } else if (selectedRatingSubjectId != null) {
                         Card(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1456,8 +1781,13 @@ fun RatingScreen(viewModel: MeshMainViewModel) {
                 ) { index, rankItem ->
                     val isMe = rankItem.isCurrentUser
                     val rowStudentKey = ClassmateRatingDeltaStore.studentKey(rankItem)
-                    val rowDelta = classmateDeltasByKey[rowStudentKey]
-                    val rowDeanon = subjectDeanonByKey[rowStudentKey]
+                    val rowDelta = if (isViewingArchive) null else classmateDeltasByKey[rowStudentKey]
+                    val rowDeanon = if (isViewingArchive) null else subjectDeanonByKey[rowStudentKey]
+                    val archiveVsTodayDiff = if (isViewingArchive) {
+                        computeArchiveVsTodayDiff(rankItem, liveRanksByKey[rowStudentKey])
+                    } else {
+                        null
+                    }
                     val hasValidMark = rankItem.averageMark.isFinite() && rankItem.averageMark > 0.0
                     val hasValidPlace = rankItem.rankPlace > 0
                     val podiumStyle = resolvePodiumTonalStyle(rankPlace = rankItem.rankPlace, isMe = isMe)
@@ -1632,6 +1962,31 @@ fun RatingScreen(viewModel: MeshMainViewModel) {
                                         )
                                     }
                                 }
+                                if (archiveVsTodayDiff != null) {
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    val (diffBg, diffFg) = when {
+                                        archiveVsTodayDiff.rankDiffVsToday > 0 -> ScoreGreenContainer to ScoreGreen
+                                        archiveVsTodayDiff.rankDiffVsToday < 0 && isAntiStressMode -> {
+                                            MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
+                                        }
+                                        archiveVsTodayDiff.rankDiffVsToday < 0 -> ScoreRedContainer to ScoreRed
+                                        else -> MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                    Surface(
+                                        shape = PillShape,
+                                        color = diffBg
+                                    ) {
+                                        Text(
+                                            text = archiveVsTodayDiff.formattedLabel,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontFeatureSettings = "tnum"
+                                            ),
+                                            fontWeight = FontWeight.Bold,
+                                            color = diffFg
+                                        )
+                                    }
+                                }
                                 if (rowDelta != null) {
                                     val isNeutralRowDelta = kotlin.math.abs(rowDelta.delta) < ClassmateRatingDeltaStore.DELTA_EPS
                                     val isPositiveDelta = rowDelta.delta > 0.0
@@ -1718,7 +2073,7 @@ fun RatingScreen(viewModel: MeshMainViewModel) {
                                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                                         ) {
                                             Icon(
-                                                imageVector = Icons.Rounded.MenuBook,
+                                                imageVector = Icons.AutoMirrored.Rounded.MenuBook,
                                                 contentDescription = "Открыть дневник",
                                                 tint = if (isMe) {
                                                     MaterialTheme.colorScheme.primary
@@ -2041,11 +2396,98 @@ fun RatingScreen(viewModel: MeshMainViewModel) {
             } else {
                 null
             },
+            onStartDuel = if (!classmate.isCurrentUser) {
+                {
+                    haptics.tap()
+                    selectedDeltaClassmate = null
+                    selectedDuelClassmate = classmate
+                }
+            } else {
+                null
+            },
             onOpenAllClassDeltas = {
                 selectedDeltaClassmate = null
                 showClassDeltasSheet = true
             },
             onDismiss = { selectedDeltaClassmate = null }
+        )
+    }
+
+    if (showArchiveDateSheet) {
+        RatingArchiveDateSheet(
+            selectedDateIso = selectedRatingArchiveDate,
+            storedDatesAsc = storedArchiveDatesAsc,
+            periodTitle = activeDeltaPeriod.title,
+            subjectName = selectedSubjectSummary?.subject,
+            onSelectToday = {
+                haptics.tap()
+                viewModel.selectRatingArchiveDate(null)
+                showArchiveDateSheet = false
+            },
+            onSelectDate = { iso ->
+                haptics.tap()
+                viewModel.selectRatingArchiveDate(
+                    dateIso = iso,
+                    period = activeDeltaPeriod,
+                    subjectId = selectedRatingSubjectId
+                )
+                showArchiveDateSheet = false
+            },
+            onDismiss = { showArchiveDateSheet = false }
+        )
+    }
+
+    selectedDuelClassmate?.let { opponent ->
+        val oppKey = ClassmateRatingDeltaStore.studentKey(opponent)
+        val oppOverallPeer = overallRanksByKey[oppKey]
+        val opponentOverallRank = oppOverallPeer?.rankPlace?.takeIf { it > 0 } ?: opponent.rankPlace
+        val opponentOverallAvg = oppOverallPeer?.averageMark?.takeIf { it.isFinite() && it > 0.0 }
+            ?: opponent.averageMark
+        var opponentSubjectAvgs by remember(oppKey, deltaStoreVersion) {
+            mutableStateOf<Map<Long, Double>>(emptyMap())
+        }
+        LaunchedEffect(oppKey, deltaStoreVersion) {
+            opponentSubjectAvgs = withContext(Dispatchers.Default) {
+                val histories = ClassmateRatingDeltaStore.collectStudentSubjectHistories(
+                    context = context,
+                    period = RatingDeltaPeriod.YEAR,
+                    studentKey = oppKey,
+                    profileId = opponent.profileId,
+                    displayName = opponent.displayName
+                )
+                ClassmateDuelEngine.latestSubjectAvgsFromHistories(histories)
+            }
+        }
+        val duelReport = remember(
+            subjectSummaries,
+            studyPeriodMode,
+            showWeightedGpa,
+            overallClassRank,
+            overallAvg,
+            opponent.displayName,
+            opponentOverallRank,
+            opponentOverallAvg,
+            opponentSubjectAvgs
+        ) {
+            ClassmateDuelEngine.computeDuel(
+                userSummaries = subjectSummaries,
+                studyPeriodMode = studyPeriodMode,
+                showWeightedGpa = showWeightedGpa,
+                userOverallRank = overallClassRank,
+                userOverallAvg = overallAvg,
+                opponentName = opponent.displayName.ifBlank { "Одноклассник" },
+                opponentOverallRank = opponentOverallRank,
+                opponentOverallAvg = opponentOverallAvg,
+                opponentSubjectAvgs = opponentSubjectAvgs
+            )
+        }
+        ClassmateDuelSheet(
+            report = duelReport,
+            myDisplayName = "${profile.lastName} ${profile.firstName}".trim(),
+            isAntiStressMode = isAntiStressMode,
+            isScanningAllSubjects = isScanningAllSubjects,
+            onScanAllSubjects = triggerScanAllSubjects,
+            onDismiss = { selectedDuelClassmate = null }
         )
     }
 
@@ -2129,7 +2571,7 @@ private fun WeeklyRankHistoryCard(
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
-                                imageVector = Icons.Rounded.ShowChart,
+                                imageVector = Icons.AutoMirrored.Rounded.ShowChart,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onPrimaryContainer,
                                 modifier = Modifier.size(18.dp)
@@ -3262,6 +3704,7 @@ private fun ClassmateRatingDeltaDetailSheet(
     onScanAllSubjects: () -> Unit,
     onDeltaStoreMutated: () -> Unit,
     onOpenDiary: (() -> Unit)?,
+    onStartDuel: (() -> Unit)? = null,
     onOpenAllClassDeltas: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -3368,6 +3811,31 @@ private fun ClassmateRatingDeltaDetailSheet(
                 }
             }
 
+            // 1-tap «Дуэль: Я vs Одноклассник» for any non-current-user classmate
+            if (onStartDuel != null) {
+                FilledTonalButton(
+                    onClick = onStartDuel,
+                    shape = PillShape,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CompareArrows,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Дуэль: Я vs Одноклассник",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+
             // Entry point to full Classmate Diary («Дневник одноклассника») — hidden until 2027-09-01
             if (onOpenDiary != null) {
                 FilledTonalButton(
@@ -3380,7 +3848,7 @@ private fun ClassmateRatingDeltaDetailSheet(
                     )
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.MenuBook,
+                        imageVector = Icons.AutoMirrored.Rounded.MenuBook,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp)
                     )
@@ -3935,7 +4403,7 @@ private fun ClassmateRatingDeltaDetailSheet(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.TrendingUp,
+                    imageVector = Icons.AutoMirrored.Rounded.TrendingUp,
                     contentDescription = null,
                     modifier = Modifier.size(18.dp)
                 )
@@ -4370,4 +4838,458 @@ private fun EvidencePassportDialog(
             }
         }
     )
+}
+
+@Composable
+private fun RatingArchiveDateBar(
+    selectedDateIso: String?,
+    storedDatesCount: Int,
+    canStepPrev: Boolean,
+    canStepNext: Boolean,
+    onStepPrev: () -> Unit,
+    onOpenPickerSheet: () -> Unit,
+    onStepNext: () -> Unit
+) {
+    val isArchive = selectedDateIso != null
+    val centerLabel = selectedDateIso?.let { formatFullIsoDate(it) } ?: "Сегодня"
+
+    Surface(
+        shape = PillShape,
+        color = if (isArchive) {
+            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.88f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLow
+        },
+        border = BorderStroke(
+            width = 0.75.dp,
+            color = if (isArchive) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.36f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)
+            }
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .cardBackdropBlur(PillShape)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            IconButton(
+                onClick = onStepPrev,
+                enabled = canStepPrev,
+                modifier = Modifier.size(38.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.ChevronLeft,
+                    contentDescription = "Предыдущая дата архива",
+                    tint = if (canStepPrev) {
+                        MaterialTheme.colorScheme.onSurface
+                    } else {
+                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.28f)
+                    }
+                )
+            }
+
+            Surface(
+                onClick = onOpenPickerSheet,
+                shape = PillShape,
+                color = if (isArchive) {
+                    MaterialTheme.colorScheme.surface.copy(alpha = 0.82f)
+                } else {
+                    Color.Transparent
+                },
+                modifier = Modifier.weight(1f)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        imageVector = if (isArchive) Icons.Rounded.History else Icons.Rounded.CalendarMonth,
+                        contentDescription = null,
+                        tint = if (isArchive) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = centerLabel,
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontFeatureSettings = "tnum"
+                        ),
+                        fontWeight = FontWeight.Bold,
+                        color = if (isArchive) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        }
+                    )
+                    if (!isArchive && storedDatesCount > 0) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Surface(
+                            shape = PillShape,
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh
+                        ) {
+                            Text(
+                                text = "Архив: $storedDatesCount",
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.width(2.dp))
+                    Icon(
+                        imageVector = Icons.Rounded.ArrowDropDown,
+                        contentDescription = "Выбрать дату архива",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            IconButton(
+                onClick = onStepNext,
+                enabled = canStepNext,
+                modifier = Modifier.size(38.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = "Следующая дата архива",
+                    tint = if (canStepNext) {
+                        MaterialTheme.colorScheme.onSurface
+                    } else {
+                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.28f)
+                    }
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun RatingArchiveDateSheet(
+    selectedDateIso: String?,
+    storedDatesAsc: List<String>,
+    periodTitle: String,
+    subjectName: String?,
+    onSelectToday: () -> Unit,
+    onSelectDate: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val haptics = rememberExpressiveHaptics()
+    var showMeshDatePicker by remember { mutableStateOf(false) }
+    val monthGroups = remember(storedDatesAsc) { groupArchiveDatesByMonth(storedDatesAsc) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        windowInsets = WindowInsets(0, 0, 0, 0),
+        shape = ExpressiveBottomSheetShape,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 1f),
+        dragHandle = {
+            BottomSheetDefaults.DragHandle(
+                width = 32.dp,
+                height = 4.dp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+            )
+        }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            // Header
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier.size(44.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.History,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Архив рейтингов",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    val meta = buildList {
+                        add(periodTitle)
+                        if (!subjectName.isNullOrBlank()) add(subjectName)
+                        add("Сохранённых дней: ${storedDatesAsc.size}")
+                    }.joinToString(" • ")
+                    Text(
+                        text = meta,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            // Quick Actions: Return to Today + Pick any date directly from MESH
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilledTonalButton(
+                    onClick = onSelectToday,
+                    shape = PillShape,
+                    modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = if (selectedDateIso == null) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.primaryContainer
+                        },
+                        contentColor = if (selectedDateIso == null) {
+                            MaterialTheme.colorScheme.onPrimary
+                        } else {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        }
+                    )
+                ) {
+                    if (selectedDateIso == null) {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                    }
+                    Text(
+                        text = "Сегодня",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        haptics.tap()
+                        showMeshDatePicker = true
+                    },
+                    shape = PillShape,
+                    modifier = Modifier.weight(1.35f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CalendarMonth,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Выбрать дату в МЭШ",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                }
+            }
+
+            // Offline stored dates grouped by month
+            if (monthGroups.isEmpty()) {
+                Surface(
+                    shape = ExpressiveSheetCardShape,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "Локальный архив пока пуст",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Снимки сохраняются автоматически при просмотре рейтинга и выгрузке с 1 сентября. Вы также можете запросить любую прошлую дату напрямую из МЭШ кнопкой выше.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            } else {
+                monthGroups.forEach { group ->
+                    Surface(
+                        shape = ExpressiveSheetCardShape,
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.22f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = group.title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Surface(
+                                    shape = PillShape,
+                                    color = MaterialTheme.colorScheme.surfaceVariant
+                                ) {
+                                    Text(
+                                        text = "${group.datesDesc.size} дн.",
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFeatureSettings = "tnum"
+                                        ),
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                group.datesDesc.forEach { iso ->
+                                    val isSelected = iso == selectedDateIso
+                                    Surface(
+                                        onClick = { onSelectDate(iso) },
+                                        shape = PillShape,
+                                        color = if (isSelected) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceContainerHigh
+                                        },
+                                        border = if (isSelected) {
+                                            null
+                                        } else {
+                                            BorderStroke(
+                                                0.75.dp,
+                                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
+                                            )
+                                        }
+                                    ) {
+                                        Text(
+                                            text = formatShortIsoDate(iso),
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontFeatureSettings = "tnum"
+                                            ),
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (isSelected) {
+                                                MaterialTheme.colorScheme.onPrimary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurface
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showMeshDatePicker) {
+        val today = remember { LocalDate.now() }
+        val todayEndMillis = remember(today) {
+            today.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli() - 1L
+        }
+        val initialDateMillis = remember(selectedDateIso, today) {
+            val parsed = selectedDateIso?.let { runCatching { LocalDate.parse(it) }.getOrNull() } ?: today
+            parsed.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        }
+        val datePickerState = rememberDatePickerState(
+            initialSelectedDateMillis = initialDateMillis,
+            yearRange = (today.year - 2)..today.year,
+            selectableDates = object : SelectableDates {
+                override fun isSelectableDate(utcTimeMillis: Long): Boolean = utcTimeMillis <= todayEndMillis
+                override fun isSelectableYear(year: Int): Boolean = year <= today.year
+            }
+        )
+        DatePickerDialog(
+            onDismissRequest = { showMeshDatePicker = false },
+            shape = ExpressiveSheetCardShape,
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val pickedMillis = datePickerState.selectedDateMillis
+                        showMeshDatePicker = false
+                        if (pickedMillis != null) {
+                            val pickedIso = Instant.ofEpochMilli(pickedMillis)
+                                .atZone(ZoneOffset.UTC)
+                                .toLocalDate()
+                                .toString()
+                            if (pickedIso == today.toString()) {
+                                onSelectToday()
+                            } else {
+                                onSelectDate(pickedIso)
+                            }
+                        }
+                    },
+                    enabled = datePickerState.selectedDateMillis != null
+                ) {
+                    Text(
+                        text = "Открыть",
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showMeshDatePicker = false }) {
+                    Text("Отмена")
+                }
+            }
+        ) {
+            DatePicker(
+                state = datePickerState,
+                title = {
+                    Text(
+                        text = "Запросить рейтинг из МЭШ",
+                        style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.padding(start = 24.dp, top = 16.dp, end = 12.dp)
+                    )
+                }
+            )
+        }
+    }
 }

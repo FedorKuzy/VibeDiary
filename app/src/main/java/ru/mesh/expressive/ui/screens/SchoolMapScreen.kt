@@ -42,6 +42,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.DirectionsWalk
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CenterFocusStrong
@@ -49,14 +51,12 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPaste
-import androidx.compose.material.icons.rounded.DirectionsWalk
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Navigation
-import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Place
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Schedule
@@ -231,9 +231,9 @@ fun SchoolMapScreen(
         }
         if (mapConfig != null) {
             pdrController.updateMapConfig(mapConfig)
-            if (fromRoomId != null && mapConfig.roomById(fromRoomId!!) == null) fromRoomId = null
-            if (toRoomId != null && mapConfig.roomById(toRoomId!!) == null) toRoomId = null
-            if (inspectedRoomId != null && mapConfig.roomById(inspectedRoomId!!) == null) inspectedRoomId = null
+            if (fromRoomId?.let { mapConfig.roomById(it) } == null) fromRoomId = null
+            if (toRoomId?.let { mapConfig.roomById(it) } == null) toRoomId = null
+            if (inspectedRoomId?.let { mapConfig.roomById(it) } == null) inspectedRoomId = null
         } else {
             pdrController.stop()
         }
@@ -403,7 +403,7 @@ fun SchoolMapScreen(
             .padding(top = 10.dp, bottom = 104.dp + navBarBottom),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        if (mapConfig == null) {
+        if (mapConfig == null || mapConfig.floors.isEmpty()) {
             SchoolMapEmptyStateCard(
                 onLoadDemo = {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -977,6 +977,7 @@ private fun InteractiveFloorPlanCanvasCard(
     var scale by remember(floorPlan.floor) { mutableFloatStateOf(1f) }
     var panOffset by remember(floorPlan.floor) { mutableStateOf(Offset.Zero) }
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
+    val latestOnRoomTapped by androidx.compose.runtime.rememberUpdatedState(onRoomTapped)
 
     val animatedLiveX by animateFloatAsState(
         targetValue = pdrState.position.x,
@@ -1042,7 +1043,7 @@ private fun InteractiveFloorPlanCanvasCard(
                             val tapWorld = MapPoint2D(worldX, worldY)
                             val hit = floorPlan.rooms.firstOrNull { it.containsPoint(tapWorld) }
                             if (hit != null) {
-                                onRoomTapped(hit)
+                                latestOnRoomTapped(hit)
                             }
                         }
                     },
@@ -1681,7 +1682,7 @@ private fun LiveIndoorPdrCard(
                             fontWeight = FontWeight.SemiBold,
                         )
                         Slider(
-                            value = pdrState.northOffsetDeg,
+                            value = pdrState.northOffsetDeg.coerceIn(0f, 359f),
                             onValueChange = { onSetNorthOffset(it) },
                             valueRange = 0f..359f,
                         )
@@ -1846,7 +1847,7 @@ private fun RouteGuidanceCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.DirectionsWalk,
+                    imageVector = Icons.AutoMirrored.Rounded.DirectionsWalk,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
                 )
@@ -2145,7 +2146,7 @@ private fun SchoolMapAiWizardSheetContent(
                 shape = PillShape,
                 modifier = Modifier.weight(1f),
             ) {
-                Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text("Открыть ИИ", maxLines = 1)
             }

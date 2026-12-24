@@ -485,7 +485,25 @@ class CdzSolveClient private constructor(
                         (errDetail?.let { " $it" } ?: "")
                 )
             }
-            return JsonParser.parseString(response.body()?.string().orEmpty()).asJsonObject
+            return parseJsonObjectOrThrow(
+                raw = response.body()?.string().orEmpty(),
+                errorContext = "старта попытки ЦДЗ",
+            )
+        }
+
+        private fun parseJsonObjectOrThrow(raw: String, errorContext: String): JsonObject {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) {
+                throw CdzSolveException("Сервер вернул пустой ответ при $errorContext.")
+            }
+            if (trimmed.startsWith("<")) {
+                throw CdzEomAuthRequiredException("Сессия Библиотеки МЭШ истекла (сервер вернул страницу входа).")
+            }
+            val parsed = runCatching { JsonParser.parseString(trimmed) }.getOrNull()
+            if (parsed != null && parsed.isJsonObject) {
+                return parsed.asJsonObject
+            }
+            throw CdzSolveException("Некорректный формат ответа сервера при $errorContext.")
         }
 
         private fun resolveRelativeUrl(baseUrl: String, candidate: String): String? = runCatching {
@@ -881,8 +899,24 @@ class CdzSolveClient private constructor(
             .create(CdzReadApi::class.java)
     }
 
+    private val jarLock = Any()
     private val jar = LinkedHashMap<String, String>()
+    @Volatile
     private var auth: SessionAuth? = null
+
+    private fun jarSnapshot(): Map<String, String> = synchronized(jarLock) { LinkedHashMap(jar) }
+
+    private fun jarGet(key: String): String? = synchronized(jarLock) { jar[key] }
+
+    private fun jarPutAll(entries: Map<String, String>) = synchronized(jarLock) { jar.putAll(entries) }
+
+    private fun jarRemove(key: String) = synchronized(jarLock) { jar.remove(key) }
+
+    private fun jarIsEmpty(): Boolean = synchronized(jarLock) { jar.isEmpty() }
+
+    private fun jarStoreSetCookies(setCookies: List<String>) = synchronized(jarLock) {
+        CdzCookieJar.store(setCookies, jar)
+    }
 
     private data class SessionAuth(
         val token: String,
@@ -895,8 +929,8 @@ class CdzSolveClient private constructor(
 
     suspend fun ensureSession(): Boolean = withContext(Dispatchers.IO) {
         if (auth != null) return@withContext true
-        jar.putAll(CookieJarStore.collect(appContext, sessionManager))
-        if (jar.isEmpty()) {
+        jarPutAll(CookieJarStore.collect(appContext, sessionManager))
+        if (jarIsEmpty()) {
             throw CdzEomAuthRequiredException("Нет сессии Библиотеки МЭШ (uchebnik.mos.ru). Войдите для прохождения ЦДЗ.")
         }
         auth = establishSession(pageUrl) ?: auth
@@ -915,16 +949,17 @@ class CdzSolveClient private constructor(
      * 500, а не 401, и автоматический retry не срабатывает.
      */
     suspend fun refreshSession(): Boolean = withContext(Dispatchers.IO) {
-        jar.putAll(CookieJarStore.collect(appContext, sessionManager))
-        if (jar.isEmpty()) return@withContext false
+        jarPutAll(CookieJarStore.collect(appContext, sessionManager))
+        if (jarIsEmpty()) return@withContext false
         auth = establishSession(pageUrl) ?: auth
         persistCookies()
         auth != null
     }
 
     private fun persistCookies() {
-        if (jar.isNotEmpty()) {
-            sessionManager.authCookies = gson.toJson(jar)
+        val snap = jarSnapshot()
+        if (snap.isNotEmpty()) {
+            sessionManager.authCookies = gson.toJson(snap)
         }
     }
 
@@ -939,7 +974,7 @@ class CdzSolveClient private constructor(
         // Если же Session-* нет или refresh не вернул свежий accessTokenEom,
         // сбрасываем протухшие Session-* и поднимаем библиотечную SSO-сессию.
         var sessionRefreshed = false
-        if (CdzCookieJar.hasSessionCookies(jar)) {
+        if (CdzCookieJar.hasSessionCookies(jarSnapshot())) {
             val refreshed = refreshOnce(referer)
             if (refreshed != null && !refreshed.token.isNullOrBlank()) {
                 eomToken = refreshed.token
@@ -949,17 +984,17 @@ class CdzSolveClient private constructor(
         }
 
         if (!sessionRefreshed) {
-            jar.remove("Session-Id-External")
-            jar.remove("Session-Eom-Profile")
+            jarRemove("Session-Id-External")
+            jarRemove("Session-Eom-Profile")
             val region = RegionRegistry.currentRegion
             val boot = CdzSessionBootstrap.bootstrap(
-                cookies = jar,
+                cookies = jarSnapshot().toMutableMap(),
                 client = httpClient,
                 schoolBaseUrl = region.authBaseUrl.ifBlank { "https://school.mos.ru" }.trimEnd('/'),
                 rgn = region.rgn.takeIf { it > 0 }?.toString() ?: "77"
             )
             if (boot != null) {
-                jar.putAll(boot.cookies)
+                jarPutAll(boot.cookies)
                 if (!boot.token.isNullOrBlank()) eomToken = boot.token
                 val refreshed = refreshOnce(referer)
                 if (refreshed != null) {
@@ -981,7 +1016,7 @@ class CdzSolveClient private constructor(
         val claims = claimsOf(accessToken)
         val userId = claims.string("usr")
             .ifBlank { claims.string("sub") }
-            .ifBlank { jar["obr_id"].orEmpty() }
+            .ifBlank { jarGet("obr_id").orEmpty() }
             .ifBlank { sessionManager.personId.takeIf { it > 0L }?.toString().orEmpty() }
             .ifBlank { sessionManager.studentId.takeIf { it > 0L }?.toString().orEmpty() }
             .ifBlank { sessionManager.profileId.takeIf { it.isNotBlank() }.orEmpty() }
@@ -1010,12 +1045,15 @@ class CdzSolveClient private constructor(
     }
 
     private suspend fun refreshOnce(referer: String): RefreshResult? {
-        if (jar["aupd_token"].isNullOrBlank()) {
-            val fallbackBearer = sessionManager.authToken?.removePrefix("Bearer ")?.trim()
-            if (!fallbackBearer.isNullOrBlank()) {
-                jar["aupd_token"] = fallbackBearer
+        synchronized(jarLock) {
+            if (jar["aupd_token"].isNullOrBlank()) {
+                val fallbackBearer = sessionManager.authToken?.removePrefix("Bearer ")?.trim()
+                if (!fallbackBearer.isNullOrBlank()) {
+                    jar["aupd_token"] = fallbackBearer
+                }
             }
         }
+        val cookieSnap = jarSnapshot()
         val refreshHeaders = buildMap {
             put("User-Agent", UA)
             put("Accept", "application/json;charset=UTF-8")
@@ -1025,13 +1063,13 @@ class CdzSolveClient private constructor(
             put("Referer", referer)
             val sharingKey = param("sharing_key")
             if (sharingKey.isNotBlank()) put("Sharing-key", sharingKey)
-            if (jar.isNotEmpty()) put("Cookie", CdzCookieJar.header(jar))
+            if (cookieSnap.isNotEmpty()) put("Cookie", CdzCookieJar.header(cookieSnap))
         }
         val response = api.refresh(
             headers = refreshHeaders,
             body = "null".toRequestBody("application/json".toMediaType())
         )
-        CdzCookieJar.store(response.headers().values("Set-Cookie"), jar)
+        jarStoreSetCookies(response.headers().values("Set-Cookie"))
         if (!response.isSuccessful) {
             response.errorBody()?.close()
             return null
@@ -1043,13 +1081,14 @@ class CdzSolveClient private constructor(
     }
 
     /** Cookie нативной CDZ-сессии для скачивания видео и файлов. */
-    fun cookieHeader(): String = CdzCookieJar.header(jar)
+    fun cookieHeader(): String = CdzCookieJar.header(jarSnapshot())
 
     private fun headers(
         referer: String,
         contentType: String? = "application/json",
     ): Map<String, String> {
         val current = auth ?: throw CdzSolveException("Сессия не установлена.")
+        val cookieSnap = jarSnapshot()
         return buildMap {
             put("User-Agent", UA)
             put("Accept", "application/json;charset=UTF-8")
@@ -1065,7 +1104,7 @@ class CdzSolveClient private constructor(
             put("Referer", referer)
             val sharingKey = param("sharing_key")
             if (sharingKey.isNotBlank()) put("Sharing-key", sharingKey)
-            if (jar.isNotEmpty()) put("Cookie", CdzCookieJar.header(jar))
+            if (cookieSnap.isNotEmpty()) put("Cookie", CdzCookieJar.header(cookieSnap))
         }
     }
 
@@ -1081,8 +1120,8 @@ class CdzSolveClient private constructor(
             401, 403 -> {
                 response.errorBody()?.close()
                 auth = null
-                jar.remove("Session-Id-External")
-                jar.remove("Session-Eom-Profile")
+                jarRemove("Session-Id-External")
+                jarRemove("Session-Eom-Profile")
                 ensureSession()
                 response = call()
             }
@@ -1163,7 +1202,8 @@ class CdzSolveClient private constructor(
                     reqBuilder.addHeader("Profile", cur.profileJson)
                 }
             }
-            if (jar.isNotEmpty()) reqBuilder.addHeader("Cookie", CdzCookieJar.header(jar))
+            val cookieSnap = jarSnapshot()
+            if (cookieSnap.isNotEmpty()) reqBuilder.addHeader("Cookie", CdzCookieJar.header(cookieSnap))
         }
 
         return runCatching {
@@ -1195,7 +1235,7 @@ class CdzSolveClient private constructor(
             val personId = sessionManager.personId.takeIf { it > 0L }
                 ?: sessionManager.studentId.takeIf { it > 0L }
                 ?: sessionManager.profileId.toLongOrNull()?.takeIf { it > 0L }
-                ?: jar["obr_id"]?.toLongOrNull()
+                ?: jarGet("obr_id")?.toLongOrNull()
                 ?: auth?.userId?.toLongOrNull()
                 ?: 0L
             val region = RegionRegistry.currentRegion
@@ -1318,7 +1358,10 @@ class CdzSolveClient private constructor(
                 response.errorBody()?.close()
                 throw CdzSolveException("Не удалось получить результат (HTTP ${response.code()}).")
             }
-            JsonParser.parseString(response.body()?.string().orEmpty()).asJsonObject
+            parseJsonObjectOrThrow(
+                raw = response.body()?.string().orEmpty(),
+                errorContext = "загрузке результата ЦДЗ",
+            )
         }
 
     /**
@@ -1381,7 +1424,10 @@ class CdzSolveClient private constructor(
                 }
                 throw CdzSolveException("Не удалось получить историю (HTTP $code).")
             }
-            val mineJson = JsonParser.parseString(mine.body()?.string().orEmpty()).asJsonObject
+            val mineJson = parseJsonObjectOrThrow(
+                raw = mine.body()?.string().orEmpty(),
+                errorContext = "загрузке истории попыток",
+            )
             val contextId = mineJson.get("assignment")
                 ?.takeIf { it.isJsonObject }
                 ?.asJsonObject
@@ -1394,8 +1440,12 @@ class CdzSolveClient private constructor(
                     api.assignmentContextResult(contextId, headers(pageUrl))
                 }
                 if (history.isSuccessful) {
-                    val historyJson =
-                        JsonParser.parseString(history.body()?.string().orEmpty()).asJsonObject
+                    val historyJson = runCatching {
+                        parseJsonObjectOrThrow(
+                            raw = history.body()?.string().orEmpty(),
+                            errorContext = "загрузке результатов контекста",
+                        )
+                    }.getOrDefault(JsonObject())
                     historyJson.get("user_results")
                         ?.takeIf { it.isJsonArray }
                         ?.asJsonArray

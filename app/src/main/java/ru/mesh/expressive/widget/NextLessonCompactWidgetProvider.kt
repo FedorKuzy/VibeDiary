@@ -32,10 +32,12 @@ class NextLessonCompactWidgetProvider : AppWidgetProvider() {
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
         if (intent.action == ACTION_REFRESH_COMPACT_WIDGET) {
-            val mgr = AppWidgetManager.getInstance(context)
-            val ids = mgr.getAppWidgetIds(ComponentName(context, NextLessonCompactWidgetProvider::class.java))
-            if (ids.isNotEmpty()) {
-                onUpdate(context, mgr, ids)
+            runCatching {
+                val mgr = AppWidgetManager.getInstance(context)
+                val ids = mgr.getAppWidgetIds(ComponentName(context, NextLessonCompactWidgetProvider::class.java))
+                if (ids.isNotEmpty()) {
+                    onUpdate(context, mgr, ids)
+                }
             }
         }
     }
@@ -83,14 +85,16 @@ class NextLessonCompactWidgetProvider : AppWidgetProvider() {
         )
 
         for (appWidgetId in appWidgetIds) {
-            val views = RemoteViews(context.packageName, R.layout.widget_next_lesson_compact).apply {
-                setOnClickPendingIntent(R.id.widget_compact_root, openPendingIntent)
-                setOnClickPendingIntent(R.id.widget_compact_refresh_btn, refreshPendingIntent)
-                setTextViewText(R.id.widget_compact_subject, snapshot.subject)
-                setTextViewText(R.id.widget_compact_room, snapshot.roomText)
-                setTextViewText(R.id.widget_compact_countdown, snapshot.countdownText)
+            runCatching {
+                val views = RemoteViews(context.packageName, R.layout.widget_next_lesson_compact).apply {
+                    setOnClickPendingIntent(R.id.widget_compact_root, openPendingIntent)
+                    setOnClickPendingIntent(R.id.widget_compact_refresh_btn, refreshPendingIntent)
+                    setTextViewText(R.id.widget_compact_subject, snapshot.subject)
+                    setTextViewText(R.id.widget_compact_room, snapshot.roomText)
+                    setTextViewText(R.id.widget_compact_countdown, snapshot.countdownText)
+                }
+                appWidgetManager.updateAppWidget(appWidgetId, views)
             }
-            appWidgetManager.updateAppWidget(appWidgetId, views)
         }
     }
 
@@ -118,9 +122,13 @@ class NextLessonCompactWidgetProvider : AppWidgetProvider() {
             nowTime: LocalTime = LocalTime.now()
         ): NextLessonCompactSnapshot {
             val todayStr = nowDate.toString()
-            val effectiveToday = (weekSchedule[todayStr]?.takeIf { it.isNotEmpty() } ?: todayLessons)
+            val freshTodayFallback = todayLessons.filter { lesson ->
+                val d = ru.mesh.expressive.util.MarksChangeLogStore.normalizeIsoDate(lesson.date)
+                lesson.date.isBlank() || d == todayStr
+            }
+            val effectiveToday = (weekSchedule[todayStr]?.takeIf { it.isNotEmpty() } ?: freshTodayFallback)
                 .filter { !it.isCanceled && it.startTime.isNotBlank() && it.endTime.isNotBlank() }
-                .sortedBy { it.startTime.trim().take(5) }
+                .sortedBy { parseLocalTime(it.startTime)?.toSecondOfDay() ?: Int.MAX_VALUE }
 
             val nowSec = nowTime.toSecondOfDay()
 
@@ -135,7 +143,7 @@ class NextLessonCompactWidgetProvider : AppWidgetProvider() {
                 val remMin = ((endSec - nowSec + 59) / 60).coerceAtLeast(1)
                 return NextLessonCompactSnapshot(
                     subject = ongoing.subject.ifBlank { "Урок" },
-                    roomText = formatRoom(ongoing.room, fallback = "Сейчас идёт"),
+                    roomText = formatRoomAndTeacher(ongoing.room, ongoing.teacherName, fallback = "Сейчас идёт"),
                     countdownText = "до конца ${formatMinutesShort(remMin)}",
                     isOngoing = true
                 )
@@ -151,7 +159,11 @@ class NextLessonCompactWidgetProvider : AppWidgetProvider() {
                 val waitMin = ((startSec - nowSec + 59) / 60).coerceAtLeast(1)
                 return NextLessonCompactSnapshot(
                     subject = upcomingToday.subject.ifBlank { "Урок" },
-                    roomText = formatRoom(upcomingToday.room, fallback = "В ${upcomingToday.startTime.trim().take(5)}"),
+                    roomText = formatRoomAndTeacher(
+                        upcomingToday.room,
+                        upcomingToday.teacherName,
+                        fallback = "В ${formatStartHm(upcomingToday.startTime)}"
+                    ),
                     countdownText = "через ${formatMinutesShort(waitMin)}",
                     isOngoing = false
                 )
@@ -159,15 +171,19 @@ class NextLessonCompactWidgetProvider : AppWidgetProvider() {
 
             // 3. Fallback to tomorrow's first non-canceled lesson
             val tomorrowStr = nowDate.plusDays(1).toString()
-            val effectiveTomorrow = (weekSchedule[tomorrowStr]?.takeIf { it.isNotEmpty() } ?: tomorrowLessons)
+            val freshTomorrowFallback = tomorrowLessons.filter { lesson ->
+                val d = ru.mesh.expressive.util.MarksChangeLogStore.normalizeIsoDate(lesson.date)
+                lesson.date.isBlank() || d == tomorrowStr
+            }
+            val effectiveTomorrow = (weekSchedule[tomorrowStr]?.takeIf { it.isNotEmpty() } ?: freshTomorrowFallback)
                 .filter { !it.isCanceled }
-                .sortedBy { it.startTime.trim().take(5) }
+                .sortedBy { parseLocalTime(it.startTime)?.toSecondOfDay() ?: Int.MAX_VALUE }
             val tomorrowFirst = effectiveTomorrow.firstOrNull()
             if (tomorrowFirst != null) {
-                val startHm = tomorrowFirst.startTime.trim().take(5)
+                val startHm = formatStartHm(tomorrowFirst.startTime)
                 return NextLessonCompactSnapshot(
                     subject = tomorrowFirst.subject.ifBlank { "Урок" },
-                    roomText = formatRoom(tomorrowFirst.room, fallback = "Завтра"),
+                    roomText = formatRoomAndTeacher(tomorrowFirst.room, tomorrowFirst.teacherName, fallback = "Завтра"),
                     countdownText = if (startHm.isNotBlank()) "завтра $startHm" else "завтра",
                     isOngoing = false
                 )
@@ -178,13 +194,13 @@ class NextLessonCompactWidgetProvider : AppWidgetProvider() {
                 val futureDate = nowDate.plusDays(offset)
                 val futureLesson = weekSchedule[futureDate.toString()].orEmpty()
                     .filter { !it.isCanceled }
-                    .minByOrNull { it.startTime.trim().take(5) }
+                    .minByOrNull { parseLocalTime(it.startTime)?.toSecondOfDay() ?: Int.MAX_VALUE }
                 if (futureLesson != null) {
-                    val dayShort = futureDate.format(DateTimeFormatter.ofPattern("EE", Locale("ru")))
-                    val startHm = futureLesson.startTime.trim().take(5)
+                    val dayShort = futureDate.format(DateTimeFormatter.ofPattern("EE", Locale.forLanguageTag("ru")))
+                    val startHm = formatStartHm(futureLesson.startTime)
                     return NextLessonCompactSnapshot(
                         subject = futureLesson.subject.ifBlank { "Урок" },
-                        roomText = formatRoom(futureLesson.room, fallback = dayShort),
+                        roomText = formatRoomAndTeacher(futureLesson.room, futureLesson.teacherName, fallback = dayShort),
                         countdownText = if (startHm.isNotBlank()) "$dayShort $startHm" else dayShort,
                         isOngoing = false
                     )
@@ -192,7 +208,7 @@ class NextLessonCompactWidgetProvider : AppWidgetProvider() {
             }
 
             return NextLessonCompactSnapshot(
-                subject = if (effectiveToday.isEmpty() && tomorrowLessons.isEmpty() && weekSchedule.isEmpty()) {
+                subject = if (effectiveToday.isEmpty() && effectiveTomorrow.isEmpty() && weekSchedule.isEmpty()) {
                     "Нет расписания"
                 } else {
                     "Уроки окончены"
@@ -204,17 +220,30 @@ class NextLessonCompactWidgetProvider : AppWidgetProvider() {
         }
 
         private fun parseLocalTime(raw: String): LocalTime? {
-            val clean = raw.trim().take(5)
-            return if (clean.length == 5 && clean[2] == ':') {
-                runCatching { LocalTime.parse(clean) }.getOrNull()
+            val match = Regex("""^(\d{1,2}):(\d{2})""").find(raw.trim()) ?: return null
+            val h = match.groupValues[1].toIntOrNull() ?: return null
+            val m = match.groupValues[2].toIntOrNull() ?: return null
+            if (h !in 0..23 || m !in 0..59) return null
+            return LocalTime.of(h, m)
+        }
+
+        private fun formatStartHm(raw: String): String {
+            val parsed = parseLocalTime(raw)
+            return if (parsed != null) {
+                String.format(Locale.US, "%02d:%02d", parsed.hour, parsed.minute)
             } else {
-                null
+                raw.trim().take(5)
             }
         }
 
-        private fun formatRoom(room: String, fallback: String): String {
-            val clean = room.trim()
-            return if (clean.isNotBlank() && clean != "—") "каб. $clean" else fallback
+        private fun formatRoomAndTeacher(room: String, teacherName: String?, fallback: String): String {
+            val cleanRoom = ru.mesh.expressive.util.ScheduleChangeDetector.normalizeRoomLabel(room)
+            val teacherShort = ru.mesh.expressive.util.ProfileNameFormatter.formatTeacherNamePatronymic(teacherName)
+            val parts = buildList {
+                if (cleanRoom.isNotBlank()) add("каб. $cleanRoom")
+                if (teacherShort.isNotBlank()) add(teacherShort)
+            }
+            return if (parts.isNotEmpty()) parts.joinToString(" · ") else fallback
         }
 
         private fun formatMinutesShort(totalMinutes: Int): String {

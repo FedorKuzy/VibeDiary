@@ -32,6 +32,7 @@ import ru.mesh.expressive.data.repository.CdzHistoryStore
 import ru.mesh.expressive.data.repository.CdzInvalidLaunchLinkException
 import ru.mesh.expressive.data.repository.CdzSolveClient
 import ru.mesh.expressive.data.repository.CdzSolveException
+import ru.mesh.expressive.service.CdzAutoFinishService
 import ru.mesh.expressive.service.CdzRestAutoFinishService
 import ru.mesh.expressive.util.DownloadResult
 import ru.mesh.expressive.util.MeshFileDownloader
@@ -798,7 +799,11 @@ class CdzSolveViewModel(
         rawScript: String,
         taskCount: Int = total,
     ): HumanTimingEstimate? {
-        val parsedSec = CdzHumanTimingHelper.parseSingleHumanSeconds(rawScript) ?: return null
+        val parsedSec = CdzHumanTimingHelper.parseSingleHumanSeconds(rawScript)
+        if (parsedSec == null) {
+            clearAiRecommendedTiming()
+            return null
+        }
         val count = taskCount.coerceAtLeast(1)
         val seed = humanTimingSeed(parsedSec.toLong())
         val estimate = CdzHumanTimingHelper.resolveTimingEstimate(
@@ -903,7 +908,7 @@ class CdzSolveViewModel(
     fun extendAutoFinish(extraSeconds: Long = 300L) {
         val safeExtra = extraSeconds.coerceAtLeast(1L)
         if (matchesActiveRestTimer()) {
-            CdzRestAutoFinishService.addSeconds(app, safeExtra)
+            runCatching { CdzRestAutoFinishService.addSeconds(app, safeExtra) }
             syncAutoFinishStateNow()
         } else if (autoFinishActive) {
             val nextTotal = (autoFinishRemainingSec + safeExtra).coerceAtLeast(1L)
@@ -916,12 +921,16 @@ class CdzSolveViewModel(
 
     private fun matchesActiveRestTimer(): Boolean {
         val serviceChallenge = CdzRestAutoFinishService.activeChallenge.value?.trim().orEmpty()
+        val serviceAttemptId = CdzRestAutoFinishService.activeAttemptId.value
         val serviceUrl = normalizeTimerUrl(CdzRestAutoFinishService.activePageUrl.value)
 
         val localChallenge = challenge.trim().ifBlank {
             CdzSolveClient.challengeOf(activeUrl).orEmpty().trim()
         }
         if (localChallenge.isNotBlank() && serviceChallenge.isNotBlank() && localChallenge == serviceChallenge) {
+            return true
+        }
+        if (attemptId > 0L && serviceAttemptId > 0L && attemptId == serviceAttemptId) {
             return true
         }
         if (serviceUrl.isNotBlank()) {
@@ -1032,18 +1041,54 @@ class CdzSolveViewModel(
     ) {
         autoFinishJob?.cancel()
         autoFinishJob = null
-        CdzRestAutoFinishService.start(
-            context = app,
-            pageUrl = pageUrl,
-            challenge = challengeCode,
-            attemptId = targetAttemptId,
-            totalSeconds = totalSec,
-            testTitle = effectiveTitle,
-        )
+        val started = runCatching {
+            CdzRestAutoFinishService.start(
+                context = app,
+                pageUrl = pageUrl,
+                challenge = challengeCode,
+                attemptId = targetAttemptId,
+                totalSeconds = totalSec,
+                testTitle = effectiveTitle,
+            )
+            true
+        }.getOrDefault(false)
+        if (started) {
+            autoFinishRemainingSec = totalSec
+            autoFinishActive = true
+            message = "Фоновый REST-таймер запущен — можно свернуть экран"
+            onStarted?.invoke()
+        } else {
+            // Fallback: если Android ограничил запуск FGS, держим локальный таймер в ViewModel.
+            startLocalAutoFinishCountdown(totalSec, fiz = null)
+            message = "Таймер запущен (не закрывайте экран до сдачи)"
+        }
+    }
+
+    private fun startLocalAutoFinishCountdown(totalSec: Long, fiz: CdzFizikonClient?) {
+        autoFinishJob?.cancel()
         autoFinishRemainingSec = totalSec
         autoFinishActive = true
-        message = "Фоновый REST-таймер запущен — можно свернуть экран"
-        onStarted?.invoke()
+        autoFinishJob = viewModelScope.launch {
+            if (hasUnsaved && !busy) {
+                flushUnsavedAnswersToServer(restClient = if (fiz == null) client else null, fiz = fiz)
+            }
+            var rem = totalSec
+            while (rem > 0L) {
+                autoFinishRemainingSec = rem
+                delay(1000L)
+                rem--
+            }
+            autoFinishRemainingSec = 0L
+            autoFinishActive = false
+            var waitTicks = 0
+            while (busy && waitTicks < 25) {
+                delay(200L)
+                waitTicks++
+            }
+            if (phase == CdzPhase.Game && !busy) {
+                finishAttempt()
+            }
+        }
     }
 
     private fun launchAutoFinishCountdown(
@@ -1103,25 +1148,7 @@ class CdzSolveViewModel(
             return
         }
 
-        autoFinishJob?.cancel()
-        autoFinishRemainingSec = totalSec
-        autoFinishActive = true
-        autoFinishJob = viewModelScope.launch {
-            if (hasUnsaved && !busy) {
-                flushUnsavedAnswersToServer(restClient = null, fiz = fiz)
-            }
-            var rem = totalSec
-            while (rem > 0L) {
-                autoFinishRemainingSec = rem
-                delay(1000L)
-                rem--
-            }
-            autoFinishRemainingSec = 0L
-            autoFinishActive = false
-            if (phase == CdzPhase.Game && !busy) {
-                finishAttempt()
-            }
-        }
+        startLocalAutoFinishCountdown(totalSec, fiz)
     }
 
     fun cancelAutoFinish() {
@@ -1130,8 +1157,9 @@ class CdzSolveViewModel(
         autoFinishRemainingSec = 0L
         autoFinishActive = false
         if (matchesActiveRestTimer()) {
-            CdzRestAutoFinishService.cancel(app)
+            runCatching { CdzRestAutoFinishService.cancel(app) }
         }
+        runCatching { CdzAutoFinishService.cancel(app) }
     }
 
     override fun onCleared() {
@@ -1310,6 +1338,27 @@ class CdzSolveViewModel(
                 resultUrl = resultUrl,
             )
         )
+        runCatching {
+            val qaItems = tasks.mapNotNull { task ->
+                val qText = extractQuestionText(task).trim()
+                val ansObj = draft[task.id] ?: task.serverAnswer
+                if (qText.isBlank() || ansObj == null || !hasAnswer(ansObj)) return@mapNotNull null
+                val aText = formatPreviewAnswer(task, ansObj).trim()
+                if (aText.isBlank()) return@mapNotNull null
+                ru.mesh.expressive.data.local.CdzBankQaInput(
+                    questionText = qText,
+                    answerText = aText,
+                )
+            }
+            if (qaItems.isNotEmpty()) {
+                ru.mesh.expressive.data.local.CdzAnswersBankStore.recordSolvedTest(
+                    context = app.applicationContext ?: app,
+                    testTitle = effectiveTitle,
+                    items = qaItems,
+                    scorePercent = pct,
+                )
+            }
+        }
     }
 
     private fun syncArchiveScoresFromHistory(entries: List<CdzHistoryEntry>) {

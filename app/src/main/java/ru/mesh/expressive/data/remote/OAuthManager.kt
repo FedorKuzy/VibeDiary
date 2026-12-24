@@ -111,6 +111,7 @@ class OAuthManager(
         }
 
         internal fun shouldInvalidateMeshRefreshToken(httpCode: Int, responseBody: String): Boolean {
+            if (MeshAntiFraudGuard.isSuspiciousOrBlocked(httpCode, responseBody)) return false
             if (httpCode == 400 || httpCode == 401 || httpCode == 403) return true
             if (httpCode == 404) {
                 val msg = runCatching {
@@ -274,13 +275,15 @@ class OAuthManager(
             } catch (e: IOException) {
                 var cur: Throwable? = e
                 var eperm = false
-                while (cur != null) {
+                var depth = 0
+                while (cur != null && depth < 16) {
                     val m = cur.message.orEmpty()
                     if (m.contains("EPERM", ignoreCase = true) || m.contains("Operation not permitted", ignoreCase = true)) {
                         eperm = true
                         break
                     }
                     cur = cur.cause
+                    depth++
                 }
                 if (!eperm) throw e
                 val ctx = MeshApplication.appContext ?: throw e
@@ -382,7 +385,8 @@ class OAuthManager(
 
     private fun isEpermError(t: Throwable): Boolean {
         var cur: Throwable? = t
-        while (cur != null) {
+        var depth = 0
+        while (cur != null && depth < 16) {
             val msg = cur.message.orEmpty()
             if (msg.contains("EPERM", ignoreCase = true) ||
                 msg.contains("Operation not permitted", ignoreCase = true)
@@ -390,6 +394,7 @@ class OAuthManager(
                 return true
             }
             cur = cur.cause
+            depth++
         }
         return false
     }
@@ -524,21 +529,26 @@ class OAuthManager(
                 if (respBody.isBlank()) {
                     throw IllegalStateException("Пустой ответ от сервера регистрации")
                 }
-                val parsed = gson.fromJson(respBody, RegisterResponse::class.java)
+                val parsed = runCatching { gson.fromJson(respBody, RegisterResponse::class.java) }.getOrNull()
+                val parsedClientId: String? = parsed?.clientId
+                val parsedClientSecret: String? = parsed?.clientSecret
+                if (parsedClientId.isNullOrBlank() || parsedClientSecret.isNullOrBlank()) {
+                    throw IllegalStateException("Сервер регистрации вернул неполные данные клиента")
+                }
                 val now = System.currentTimeMillis()
                 if (isCollege) {
-                    sessionManager.oauthClientIdPo = parsed.clientId
-                    sessionManager.oauthClientSecretPo = parsed.clientSecret
+                    sessionManager.oauthClientIdPo = parsedClientId
+                    sessionManager.oauthClientSecretPo = parsedClientSecret
                     sessionManager.oauthClientRegisteredAtPo = now
                     sessionManager.oauthClientDeviceTypePo = currentDeviceType
                 } else {
-                    sessionManager.oauthClientId = parsed.clientId
-                    sessionManager.oauthClientSecret = parsed.clientSecret
+                    sessionManager.oauthClientId = parsedClientId
+                    sessionManager.oauthClientSecret = parsedClientSecret
                     sessionManager.oauthClientRegisteredAt = now
                     sessionManager.oauthClientDeviceType = currentDeviceType
                 }
 
-                Pair(parsed.clientId, parsed.clientSecret)
+                Pair(parsedClientId, parsedClientSecret)
             }
         }
     }
@@ -685,6 +695,7 @@ class OAuthManager(
                     RegionDiagnosticsLog.log("OAUTH_TE", "Missing code_verifier in session")
                     return@withContext Result.failure(IllegalStateException("Параметр code_verifier отсутствует в сессии"))
                 }
+            sessionManager.oauthCodeVerifier = null
 
             val isCollege = uri.scheme == "diary-po" || region.isCollege
             val effectiveRedirectUri = if (uri.scheme == "diary-po" || region.isCollege) REDIRECT_URI_PO else REDIRECT_URI
@@ -734,17 +745,22 @@ class OAuthManager(
                 if (teSuccess) break
             }
 
-            val mosTokens = gson.fromJson(mosTokenJson, MosTokenResponse::class.java)
-            sessionManager.mosAccessToken = mosTokens.accessToken
+            val mosTokens = runCatching { gson.fromJson(mosTokenJson, MosTokenResponse::class.java) }.getOrNull()
+            val mosAccessToken: String? = mosTokens?.accessToken
+            if (mosAccessToken.isNullOrBlank()) {
+                return@withContext Result.failure(IllegalStateException("Сервер mos.ru не вернул access_token"))
+            }
+            sessionManager.mosAccessToken = mosAccessToken
             sessionManager.mosRefreshToken = mosTokens.refreshToken
 
             // 2. Обмен токена mos.ru на JWT токен МЭШ (АУПД)
             val meshRequestBody = MeshAuthRequest(
-                payload = MeshAuthPayload(mosAccessToken = mosTokens.accessToken)
+                payload = MeshAuthPayload(mosAccessToken = mosAccessToken)
             )
             val meshJsonBody = gson.toJson(meshRequestBody).toRequestBody("application/json".toMediaType())
+            val meshAuthUrl = "${region.authBaseUrl.ifBlank { "https://school.mos.ru" }.trimEnd('/')}/v3/auth/sudir/auth"
             val meshRequest = Request.Builder()
-                .url(MESH_AUTH_ENDPOINT)
+                .url(meshAuthUrl)
                 .post(meshJsonBody)
                 .addHeader("Content-Type", "application/json")
                 .build()
@@ -896,45 +912,57 @@ class OAuthManager(
                             executeCall(tokenRequest).use { tokenResponse ->
                                 val mosTokenJson = tokenResponse.body?.string() ?: ""
                                 if (tokenResponse.isSuccessful) {
-                                    val mosTokens = gson.fromJson(mosTokenJson, MosTokenResponse::class.java)
-                                    sessionManager.oauthClientScopeIsCollege = clientIsCollege
-                                    sessionManager.mosAccessToken = mosTokens.accessToken
-                                    if (!mosTokens.refreshToken.isNullOrBlank()) {
-                                        sessionManager.mosRefreshToken = mosTokens.refreshToken
-                                    }
+                                    val mosTokens = runCatching {
+                                        gson.fromJson(mosTokenJson, MosTokenResponse::class.java)
+                                    }.getOrNull()
+                                    val refreshedMosAccess: String? = mosTokens?.accessToken
+                                    if (refreshedMosAccess.isNullOrBlank()) {
+                                        ru.mesh.expressive.util.RegionDiagnosticsLog.log(
+                                            "TOKEN_REFRESH",
+                                            "oauth/te returned empty access_token (po=$clientIsCollege)"
+                                        )
+                                    } else {
+                                        // Refresh succeeded on this client; never wipe the rotated token on a later 5xx!
+                                        clearedByAuthRejection = false
+                                        sessionManager.oauthClientScopeIsCollege = clientIsCollege
+                                        sessionManager.mosAccessToken = refreshedMosAccess
+                                        if (!mosTokens.refreshToken.isNullOrBlank()) {
+                                            sessionManager.mosRefreshToken = mosTokens.refreshToken
+                                        }
 
-                                    // Обмен обновленного токена mos.ru на токен МЭШ
-                                    val meshRequestBody = MeshAuthRequest(
-                                        payload = MeshAuthPayload(mosAccessToken = mosTokens.accessToken)
-                                    )
-                                    val meshJsonBody = gson.toJson(meshRequestBody).toRequestBody("application/json".toMediaType())
-                                    val meshAuthUrl = "${region.authBaseUrl.ifBlank { "https://school.mos.ru" }.trimEnd('/')}/v3/auth/sudir/auth"
-                                    val meshRequest = Request.Builder()
-                                        .url(meshAuthUrl)
-                                        .post(meshJsonBody)
-                                        .addHeader("Content-Type", "application/json")
-                                        .build()
+                                        // Обмен обновленного токена mos.ru на токен МЭШ
+                                        val meshRequestBody = MeshAuthRequest(
+                                            payload = MeshAuthPayload(mosAccessToken = refreshedMosAccess)
+                                        )
+                                        val meshJsonBody = gson.toJson(meshRequestBody).toRequestBody("application/json".toMediaType())
+                                        val meshAuthUrl = "${region.authBaseUrl.ifBlank { "https://school.mos.ru" }.trimEnd('/')}/v3/auth/sudir/auth"
+                                        val meshRequest = Request.Builder()
+                                            .url(meshAuthUrl)
+                                            .post(meshJsonBody)
+                                            .addHeader("Content-Type", "application/json")
+                                            .build()
 
-                                    executeCall(meshRequest).use { meshResponse ->
-                                        val meshRespJson = meshResponse.body?.string() ?: ""
-                                        if (meshResponse.isSuccessful) {
-                                            val (meshToken, meshRefreshToken, _) = parseMeshAuthJson(meshRespJson)
-                                            if (!meshToken.isNullOrBlank()) {
-                                                val clean = ru.mesh.expressive.data.local.TokenUtils.normalizeRawToken(meshToken)
-                                                sessionManager.authToken = clean
-                                                if (!meshRefreshToken.isNullOrBlank()) {
-                                                    sessionManager.meshRefreshToken = meshRefreshToken
+                                        executeCall(meshRequest).use { meshResponse ->
+                                            val meshRespJson = meshResponse.body?.string() ?: ""
+                                            if (meshResponse.isSuccessful) {
+                                                val (meshToken, meshRefreshToken, _) = parseMeshAuthJson(meshRespJson)
+                                                if (!meshToken.isNullOrBlank()) {
+                                                    val clean = ru.mesh.expressive.data.local.TokenUtils.normalizeRawToken(meshToken)
+                                                    sessionManager.authToken = clean
+                                                    if (!meshRefreshToken.isNullOrBlank()) {
+                                                        sessionManager.meshRefreshToken = meshRefreshToken
+                                                    }
+                                                    syncAupdCookieIfPresent(sessionManager, clean)
+                                                    lastGlobalRefreshSuccessMs = System.currentTimeMillis()
+                                                    lastGlobalRefreshedToken = clean
+                                                    return@withLock Result.success(clean)
                                                 }
-                                                syncAupdCookieIfPresent(sessionManager, clean)
-                                                lastGlobalRefreshSuccessMs = System.currentTimeMillis()
-                                                lastGlobalRefreshedToken = clean
-                                                return@withLock Result.success(clean)
+                                            } else {
+                                                ru.mesh.expressive.util.RegionDiagnosticsLog.log(
+                                                    "TOKEN_REFRESH",
+                                                    "v3/auth/sudir/auth -> HTTP ${meshResponse.code} ${meshRespJson.take(160)}"
+                                                )
                                             }
-                                        } else {
-                                            ru.mesh.expressive.util.RegionDiagnosticsLog.log(
-                                                "TOKEN_REFRESH",
-                                                "v3/auth/sudir/auth -> HTTP ${meshResponse.code} ${meshRespJson.take(160)}"
-                                            )
                                         }
                                     }
                                 } else {
@@ -942,7 +970,10 @@ class OAuthManager(
                                         "TOKEN_REFRESH",
                                         "oauth/te (po=$clientIsCollege, attempt=$attempt) -> HTTP ${tokenResponse.code} ${mosTokenJson.take(160)}"
                                     )
-                                    if (mosTokenJson.contains("invalid_client", ignoreCase = true) ||
+                                    if (MeshAntiFraudGuard.isSuspiciousOrBlocked(tokenResponse.code, mosTokenJson)) {
+                                        MeshAntiFraudGuard.recordRateLimit(tokenResponse.header("Retry-After"))
+                                        clearedByAuthRejection = false
+                                    } else if (mosTokenJson.contains("invalid_client", ignoreCase = true) ||
                                         mosTokenJson.contains("unauthorized_client", ignoreCase = true)
                                     ) {
                                         clearClientCredentials(clientIsCollege)
@@ -956,7 +987,6 @@ class OAuthManager(
                                         shouldTryOtherClient = true
                                         clearedByAuthRejection = true
                                     } else if (tokenResponse.code == 400 || tokenResponse.code == 401 || tokenResponse.code == 403) {
-                                        sessionManager.mosRefreshToken = null
                                         clearedByAuthRejection = true
                                     }
                                 }

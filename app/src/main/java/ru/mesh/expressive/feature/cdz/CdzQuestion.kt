@@ -224,6 +224,8 @@ private fun CdzAtomicImage(block: JSONObject, modifier: Modifier = Modifier) {
     val url = cdzAbsoluteUrl(
         block.optString("relative_url")
             .ifBlank { block.optString("preview_url") }
+            .ifBlank { block.optString("url") }
+            .ifBlank { block.optString("file_url") }
     )
     CdzRemoteImage(
         url = url,

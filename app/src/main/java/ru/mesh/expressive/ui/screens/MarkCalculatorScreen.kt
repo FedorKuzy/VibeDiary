@@ -176,11 +176,15 @@ fun MarkCalculatorContent(
     }
 
     val rankPreview = remember(simResult.baseAverage, simResult.simAverage, classmateAverages) {
-        if (classmateAverages.isNotEmpty() && simResult.baseAverage > 0.0 && simResult.simAverage > 0.0) {
+        val validPeers = classmateAverages.filter { it.isFinite() && it > 0.0 }
+        if (validPeers.isNotEmpty() &&
+            simResult.baseAverage.isFinite() && simResult.baseAverage > 0.0 &&
+            simResult.simAverage.isFinite() && simResult.simAverage > 0.0
+        ) {
             WhatIfRankSimulation(
-                currentRank = MarksWhatIfCalculator.simulateRank(simResult.baseAverage, classmateAverages),
-                simulatedRank = MarksWhatIfCalculator.simulateRank(simResult.simAverage, classmateAverages),
-                totalStudents = classmateAverages.size + 1
+                currentRank = MarksWhatIfCalculator.simulateRank(simResult.baseAverage, validPeers),
+                simulatedRank = MarksWhatIfCalculator.simulateRank(simResult.simAverage, validPeers),
+                totalStudents = validPeers.size + 1
             )
         } else {
             null
@@ -879,7 +883,7 @@ private fun HeroSimulationCard(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         OdometerNumberText(
-                            text = if (simResult.simAverage > 0.0) formatScore(simResult.simAverage) else "—",
+                            text = if (simResult.simAverage.isFinite() && simResult.simAverage > 0.0) formatScore(simResult.simAverage) else "—",
                             style = MaterialTheme.typography.displayMedium.copy(
                                 fontSize = 48.sp,
                                 lineHeight = 52.sp,

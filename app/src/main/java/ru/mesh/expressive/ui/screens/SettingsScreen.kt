@@ -51,10 +51,14 @@ import ru.mesh.expressive.util.decodeThemeCode
 import ru.mesh.expressive.util.encodeThemeCode
 import ru.mesh.expressive.widget.CustomDashboardWidgetProvider
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.AddToHomeScreen
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.Login
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.automirrored.rounded.MenuOpen
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.automirrored.rounded.Subject
+import androidx.compose.material.icons.automirrored.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -300,6 +304,7 @@ fun SettingsScreen(
     var showCustomClubDialog by remember { mutableStateOf(false) }
     var editingClub by remember { mutableStateOf<ru.mesh.expressive.data.model.CustomClubItem?>(null) }
     var showFlashcardsSheet by remember { mutableStateOf(false) }
+    var showSafeBackupSheet by remember { mutableStateOf(false) }
     var showThemeStudioSheet by remember { mutableStateOf(false) }
     var showSubjectCustomizationSheet by remember { mutableStateOf(false) }
     var showAiModelCatalogSheet by remember { mutableStateOf(false) }
@@ -361,11 +366,11 @@ fun SettingsScreen(
         val key = pendingSettingsCardKey ?: return@LaunchedEffect
         highlightedSettingKey = key
         val scrollIdx = when (key) {
-            "cfg_theme", "cfg_wallpaper" -> 0
-            "cfg_dock", "cfg_drawer" -> 1
-            "cfg_gpa" -> 1
+            "cfg_theme", "cfg_wallpaper" -> 1
+            "cfg_dock", "cfg_drawer" -> 2
+            "cfg_gpa" -> 3
             "cfg_notify" -> 0
-            "cfg_updates" -> 1
+            "cfg_updates" -> 3
             else -> 0
         }
         kotlinx.coroutines.delay(80)
@@ -1661,7 +1666,7 @@ fun SettingsScreen(
                     SettingsSectionHeader("Формат и расписание")
                     ExpressiveSegmentedCard(index = 0, count = 6) {
                         SettingsToggleRow(
-                            icon = Icons.Rounded.Subject,
+                            icon = Icons.AutoMirrored.Rounded.Subject,
                             title = "Детали работы и вес",
                             subtitle = "Показывать форму контроля, тему и вес оценки",
                             isChecked = notifyConfig.showDetails,
@@ -1670,7 +1675,7 @@ fun SettingsScreen(
                     }
                     ExpressiveSegmentedCard(index = 1, count = 6) {
                         SettingsToggleRow(
-                            icon = Icons.Rounded.TrendingUp,
+                            icon = Icons.AutoMirrored.Rounded.TrendingUp,
                             title = "Сдвиг среднего балла",
                             subtitle = "Показывать изменение балла предмета (4.33 → 4.50)",
                             isChecked = notifyConfig.showGpaDelta,
@@ -2202,7 +2207,7 @@ fun SettingsScreen(
         item {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 SettingsSectionHeader("Инструменты")
-                ExpressiveSegmentedCard(index = 0, count = 3) {
+                ExpressiveSegmentedCard(index = 0, count = 4) {
                     SettingsActionRow(
                         icon = Icons.Rounded.Style,
                         title = "Шпаргалки и флеш-карточки",
@@ -2211,7 +2216,7 @@ fun SettingsScreen(
                         onClick = { showFlashcardsSheet = true }
                     )
                 }
-                ExpressiveSegmentedCard(index = 1, count = 3) {
+                ExpressiveSegmentedCard(index = 1, count = 4) {
                     SettingsActionRow(
                         icon = Icons.Rounded.Summarize,
                         title = "Экспорт сводки успеваемости",
@@ -2231,7 +2236,16 @@ fun SettingsScreen(
                         }
                     )
                 }
-                ExpressiveSegmentedCard(index = 2, count = 3) {
+                ExpressiveSegmentedCard(index = 2, count = 4) {
+                    SettingsActionRow(
+                        icon = Icons.Rounded.MergeType,
+                        title = "Сейф-бэкап .vibe и слияние рейтингов",
+                        subtitle = "Экспорт без токенов и объединение до 300 дней рейтинга с одноклассником",
+                        accentIcon = true,
+                        onClick = { showSafeBackupSheet = true }
+                    )
+                }
+                ExpressiveSegmentedCard(index = 3, count = 4) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         SettingsIconBadge(icon = Icons.Rounded.SaveAlt, accent = true)
                         Spacer(modifier = Modifier.width(14.dp))
@@ -2901,6 +2915,13 @@ fun SettingsScreen(
         )
     }
 
+    if (showSafeBackupSheet) {
+        VibeBackupSheet(
+            sessionManager = viewModel.sessionManager,
+            onDismiss = { showSafeBackupSheet = false }
+        )
+    }
+
     if (showCustomWidgetStudio) {
         CustomWidgetStudioSheet(
             onDismiss = { showCustomWidgetStudio = false }
@@ -2954,7 +2975,11 @@ fun SettingsScreen(
                     putExtra(Intent.EXTRA_SUBJECT, "Сводка успеваемости — ${profile.className.ifBlank { "VibeДневник" }}")
                     putExtra(Intent.EXTRA_TEXT, reportText)
                 }
-                context.startActivity(Intent.createChooser(sendIntent, "Поделиться сводкой успеваемости"))
+                runCatching {
+                    context.startActivity(Intent.createChooser(sendIntent, "Поделиться сводкой успеваемости"))
+                }.onFailure {
+                    Toast.makeText(context, "Не удалось открыть меню отправки", Toast.LENGTH_SHORT).show()
+                }
             },
             onDismiss = { academicExportReport = null }
         )
@@ -3011,7 +3036,7 @@ private fun buildAcademicSummaryReport(
     val subjectLines = subjectSummaries
         .sortedBy { it.subject }
         .map { subj ->
-            val avg = subj.getCurrentPeriodAverage(showWeightedGpa).takeIf { it > 0.0 }
+            val avg = subj.getCurrentPeriodAverage(showWeightedGpa, periodMode = studyPeriodMode).takeIf { it > 0.0 }
                 ?: subj.getEffectiveAverage(showWeightedGpa)
             val finalInt = subj.finalMark?.trim()?.toIntOrNull()?.takeIf { it in 2..5 }
             val predicted = finalInt ?: if (avg > 0.0) roundingLimits.resolveFinalMark(avg) else 0
@@ -4246,7 +4271,7 @@ private fun CustomWidgetStudioHeroCard(
                     modifier = Modifier.weight(1f),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                 ) {
-                    Icon(Icons.Rounded.AddToHomeScreen, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(Icons.AutoMirrored.Rounded.AddToHomeScreen, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("На экран", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                 }
@@ -4644,7 +4669,7 @@ private fun SmartFeaturesAndWidgetStudioSection(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            SettingsIconBadge(icon = Icons.Rounded.TrendingUp)
+                            SettingsIconBadge(icon = Icons.AutoMirrored.Rounded.TrendingUp)
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = "План спасения оценок",
@@ -4879,7 +4904,7 @@ private fun SmartFeaturesAndWidgetStudioSection(
                             modifier = Modifier.weight(1f),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         ) {
-                            Icon(Icons.Rounded.AddToHomeScreen, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.AutoMirrored.Rounded.AddToHomeScreen, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("На экран", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                         }
@@ -5539,7 +5564,7 @@ private fun ExternalAiTargetSelectorContent(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            SettingsIconBadge(icon = Icons.Rounded.OpenInNew)
+            SettingsIconBadge(icon = Icons.AutoMirrored.Rounded.OpenInNew)
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "Внешний ИИ для «Коллаж + JSON»",

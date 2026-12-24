@@ -50,7 +50,8 @@ object MarksChangeLogStore {
     private val gson = Gson()
     private val listType = object : TypeToken<List<MarkJournalEvent>>() {}.type
     private val lock = Any()
-    private val isoDatePrefixRegex = Regex("^\\d{4}-\\d{2}-\\d{2}")
+    private val isoDatePrefixRegex = Regex("^(\\d{4})-(\\d{2})-(\\d{2})")
+    private val ruDatePrefixRegex = Regex("^(\\d{2})\\.(\\d{2})\\.(\\d{4})")
 
     private val _events = MutableStateFlow<List<MarkJournalEvent>>(emptyList())
     val events: StateFlow<List<MarkJournalEvent>> = _events.asStateFlow()
@@ -146,7 +147,17 @@ object MarksChangeLogStore {
             val parsed: List<MarkJournalEvent>? = gson.fromJson(raw, listType)
             parsed
                 .orEmpty()
-                .filter { it.id.isNotBlank() && it.subject.isNotBlank() }
+                .filter { ev ->
+                    val id: String? = ev.id
+                    val subj: String? = ev.subject
+                    val type: MarkJournalEventType? = ev.type
+                    val summary: String? = ev.summary
+                    !id.isNullOrBlank() && !subj.isNullOrBlank() && type != null && summary != null
+                }
+                .map { ev ->
+                    val details: String? = ev.details
+                    if (details == null) ev.copy(details = "") else ev
+                }
                 .take(MAX_EVENTS)
         }.getOrDefault(emptyList())
     }
@@ -166,6 +177,28 @@ object MarksChangeLogStore {
         return "${ev.subject.trim().lowercase(Locale.ROOT)}|${ev.type.name}|$stableTagAndKey|${ev.summary}"
     }
 
+    internal fun mergeSubjectsByKey(subjects: List<SubjectSummary>): LinkedHashMap<String, SubjectSummary> {
+        val merged = LinkedHashMap<String, SubjectSummary>(subjects.size)
+        for (subj in subjects) {
+            val key = subjectKey(subj)
+            val existing = merged[key]
+            if (existing == null) {
+                merged[key] = subj
+            } else {
+                val combinedMarks = LinkedHashMap<String, MarkItem>(existing.marks.size + subj.marks.size)
+                val name = existing.subject.ifBlank { subj.subject }
+                combinedMarks.putAll(buildNormalizedMarksMap(name, existing.marks))
+                combinedMarks.putAll(buildNormalizedMarksMap(name, subj.marks))
+                merged[key] = existing.copy(
+                    marks = combinedMarks.values.toList(),
+                    periods = existing.periods.ifEmpty { subj.periods },
+                    finalMark = subj.finalMark?.takeIf { it.isNotBlank() } ?: existing.finalMark
+                )
+            }
+        }
+        return merged
+    }
+
     fun computeMarksJournalDiff(
         oldSubjects: List<SubjectSummary>,
         newSubjects: List<SubjectSummary>,
@@ -174,15 +207,15 @@ object MarksChangeLogStore {
     ): List<MarkJournalEvent> {
         if (oldSubjects.isEmpty() || newSubjects.isEmpty()) return emptyList()
 
-        val oldByKey = oldSubjects.associateBy { subjectKey(it) }
-        val newByKey = newSubjects.associateBy { subjectKey(it) }
+        val oldByKey = mergeSubjectsByKey(oldSubjects)
+        val newByKey = mergeSubjectsByKey(newSubjects)
         val allSubjectKeys = LinkedHashSet<String>().apply {
             addAll(newByKey.keys)
             addAll(oldByKey.keys)
         }
 
         // Если синхронизация вернула меньше половины предметов при большом журнале — это частичный ответ.
-        val isPartialSubjectsSync = oldSubjects.size >= 3 && newSubjects.size * 2 < oldSubjects.size
+        val isPartialSubjectsSync = oldByKey.size >= 3 && newByKey.size * 2 < oldByKey.size
 
         val result = mutableListOf<MarkJournalEvent>()
 
@@ -416,8 +449,23 @@ object MarksChangeLogStore {
     fun normalizeIsoDate(raw: String?): String {
         val trimmed = raw?.substringBefore("T")?.substringBefore(" ")?.trim().orEmpty()
         if (trimmed.isBlank()) return ""
-        val match = isoDatePrefixRegex.find(trimmed)
-        return match?.value ?: trimmed
+        val isoMatch = isoDatePrefixRegex.find(trimmed)
+        if (isoMatch != null) {
+            val y = isoMatch.groupValues[1].toIntOrNull() ?: return ""
+            val m = isoMatch.groupValues[2].toIntOrNull() ?: return ""
+            val d = isoMatch.groupValues[3].toIntOrNull() ?: return ""
+            val valid = runCatching { LocalDate.of(y, m, d) }.getOrNull() ?: return ""
+            return valid.toString()
+        }
+        val ruMatch = ruDatePrefixRegex.find(trimmed)
+        if (ruMatch != null) {
+            val d = ruMatch.groupValues[1].toIntOrNull() ?: return ""
+            val m = ruMatch.groupValues[2].toIntOrNull() ?: return ""
+            val y = ruMatch.groupValues[3].toIntOrNull() ?: return ""
+            val valid = runCatching { LocalDate.of(y, m, d) }.getOrNull() ?: return ""
+            return valid.toString()
+        }
+        return ""
     }
 
     fun formatShortRuDate(isoDate: String?): String {

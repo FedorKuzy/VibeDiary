@@ -111,8 +111,16 @@ class CdzResultRepository(
             headers = headers(auth, resultUrl, jar)
         )
 
-        if (response.code() == 401 || response.code() == 403) {
-            response.errorBody()?.close()
+        var rawBody = if (response.isSuccessful) {
+            response.body()?.string().orEmpty()
+        } else {
+            ""
+        }
+
+        if (response.code() == 401 || response.code() == 403 || (response.isSuccessful && isHtmlResponse(rawBody))) {
+            if (!response.isSuccessful) {
+                response.errorBody()?.close()
+            }
             jar.remove("Session-Id-External")
             jar.remove("Session-Eom-Profile")
             auth = establishSession(jar, resultUrl)
@@ -122,12 +130,11 @@ class CdzResultRepository(
                 attempt = ref.attempt,
                 headers = headers(auth, resultUrl, jar)
             )
-        }
-
-        var rawBody = if (response.isSuccessful) {
-            response.body()?.string().orEmpty()
-        } else {
-            ""
+            rawBody = if (response.isSuccessful) {
+                response.body()?.string().orEmpty()
+            } else {
+                ""
+            }
         }
 
         val shouldRetry = (!response.isSuccessful && isRetryableHttpCode(response.code())) ||

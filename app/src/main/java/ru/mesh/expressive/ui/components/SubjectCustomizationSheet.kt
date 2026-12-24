@@ -24,6 +24,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.DirectionsRun
+import androidx.compose.material.icons.automirrored.outlined.TrendingUp
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Bookmark
 import androidx.compose.material.icons.outlined.Brush
@@ -32,7 +35,6 @@ import androidx.compose.material.icons.outlined.Category
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.DataObject
 import androidx.compose.material.icons.outlined.DesignServices
-import androidx.compose.material.icons.outlined.DirectionsRun
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.Forest
@@ -51,7 +53,6 @@ import androidx.compose.material.icons.outlined.Spa
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Timeline
 import androidx.compose.material.icons.outlined.Translate
-import androidx.compose.material.icons.outlined.TrendingUp
 import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.rounded.AccountBalance
 import androidx.compose.material.icons.rounded.Architecture
@@ -70,7 +71,6 @@ import androidx.compose.material.icons.rounded.HealthAndSafety
 import androidx.compose.material.icons.rounded.HistoryEdu
 import androidx.compose.material.icons.rounded.LaptopMac
 import androidx.compose.material.icons.rounded.LocalFireDepartment
-import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Public
@@ -169,7 +169,7 @@ fun resolveSubjectIconVector(iconId: String): ImageVector = when (iconId) {
     "info_laptop" -> Icons.Rounded.LaptopMac
     "info_data" -> Icons.Outlined.DataObject
     // Русский и литература
-    "lit_menubook" -> Icons.Rounded.MenuBook
+    "lit_menubook" -> Icons.AutoMirrored.Rounded.MenuBook
     "lit_stories" -> Icons.Outlined.AutoStories
     "lit_editnote" -> Icons.Outlined.EditNote
     "lit_quill" -> Icons.Rounded.HistoryEdu
@@ -185,7 +185,7 @@ fun resolveSubjectIconVector(iconId: String): ImageVector = when (iconId) {
     "hist_gavel" -> Icons.Rounded.Gavel
     "hist_public" -> Icons.Outlined.Public
     "hist_groups" -> Icons.Outlined.Groups
-    "hist_trending" -> Icons.Outlined.TrendingUp
+    "hist_trending" -> Icons.AutoMirrored.Outlined.TrendingUp
     // География
     "geo_public" -> Icons.Rounded.Public
     "geo_explore" -> Icons.Outlined.Explore
@@ -195,7 +195,7 @@ fun resolveSubjectIconVector(iconId: String): ImageVector = when (iconId) {
     // Физкультура и ОБЗР
     "sport_fitness" -> Icons.Rounded.FitnessCenter
     "sport_basketball" -> Icons.Rounded.SportsBasketball
-    "sport_run" -> Icons.Outlined.DirectionsRun
+    "sport_run" -> Icons.AutoMirrored.Outlined.DirectionsRun
     "sport_shield" -> Icons.Outlined.Shield
     "sport_safety" -> Icons.Rounded.HealthAndSafety
     // Творчество и труд
@@ -233,6 +233,7 @@ fun SubjectExpressiveIconBadge(
 ) {
     val key = SubjectCustomizationStore.normalizeKey(subjectName)
     val customIconId = state.customIconIds[key]
+    val customEmoji = state.customEmojis[key]?.trim().orEmpty()
     val resolvedIcon = remember(subjectName, customIconId) {
         SubjectIconCatalog.resolveIconForSubject(subjectName, state)
     }
@@ -246,12 +247,21 @@ fun SubjectExpressiveIconBadge(
         modifier = modifier.size(size)
     ) {
         Box(contentAlignment = Alignment.Center) {
-            Icon(
-                imageVector = resolveSubjectIconVector(resolvedIcon.id),
-                contentDescription = null,
-                tint = contentColor,
-                modifier = Modifier.size((size.value * 0.56f).coerceIn(14f, 24f).dp)
-            )
+            if (customEmoji.isNotEmpty() && customIconId.isNullOrBlank()) {
+                Text(
+                    text = customEmoji,
+                    fontSize = (size.value * 0.50f).coerceIn(13f, 22f).sp,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1
+                )
+            } else {
+                Icon(
+                    imageVector = resolveSubjectIconVector(resolvedIcon.id),
+                    contentDescription = null,
+                    tint = contentColor,
+                    modifier = Modifier.size((size.value * 0.56f).coerceIn(14f, 24f).dp)
+                )
+            }
         }
     }
 }
@@ -351,10 +361,11 @@ fun SubjectCustomizationSheet(
             dayLessons.forEach { addCandidate(it.subject) }
         }
         extraSubjects.forEach { addCandidate(it) }
+        val ruLocale = Locale.forLanguageTag("ru")
         (state.hiddenSubjects + state.customNames.keys + state.customEmojis.keys + state.customIconIds.keys).forEach { key ->
             if (key !in byKey) {
                 val pretty = key.replaceFirstChar { ch ->
-                    if (ch.isLowerCase()) ch.titlecase(Locale("ru")) else ch.toString()
+                    if (ch.isLowerCase()) ch.titlecase(ruLocale) else ch.toString()
                 }
                 byKey[key] = pretty
             }
@@ -362,7 +373,7 @@ fun SubjectCustomizationSheet(
         byKey.entries
             .sortedWith(
                 compareBy<Map.Entry<String, String>> { it.key in state.hiddenSubjects }
-                    .thenBy { it.value.lowercase(Locale("ru")) }
+                    .thenBy { it.value.lowercase(ruLocale) }
             )
             .map { it.key to it.value }
     }
@@ -556,7 +567,15 @@ private fun SubjectCustomizationItemCard(
     val selectedEmoji = state.customEmojis[subjectKey].orEmpty()
     val savedIconId = state.customIconIds[subjectKey]
     val savedCustomName = state.customNames[subjectKey].orEmpty()
-    var nameDraft by remember(subjectKey, savedCustomName) { mutableStateOf(savedCustomName) }
+    var nameDraft by remember(subjectKey) { mutableStateOf(savedCustomName) }
+    LaunchedEffect(subjectKey, savedCustomName) {
+        val draftTrimmed = nameDraft.trim()
+        val matchesStored = draftTrimmed == savedCustomName ||
+            (savedCustomName.isEmpty() && draftTrimmed == originalName.trim())
+        if (!matchesStored) {
+            nameDraft = savedCustomName
+        }
+    }
     var showEmojiTab by remember(subjectKey) {
         mutableStateOf(selectedEmoji.isNotEmpty() && savedIconId.isNullOrBlank())
     }

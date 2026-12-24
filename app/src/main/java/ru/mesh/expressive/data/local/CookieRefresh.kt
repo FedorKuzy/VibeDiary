@@ -82,6 +82,7 @@ object CookieRefresh {
                 buildMap {
                     for (i in 0 until array.length()) {
                         val item = array.optJSONObject(i) ?: continue
+                        if (item.isNull("name") || item.isNull("value")) continue
                         val name = item.optString("name", "").trim()
                         val value = item.optString("value", "").trim()
                         if (name.isNotEmpty() && value.isNotEmpty()) put(name, value)
@@ -94,6 +95,7 @@ object CookieRefresh {
                 val obj = org.json.JSONObject(text)
                 buildMap {
                     obj.keys().forEach { key ->
+                        if (obj.isNull(key)) return@forEach
                         val value = obj.optString(key, "").trim()
                         if (key.isNotBlank() && value.isNotEmpty()) put(key, value)
                     }
@@ -186,7 +188,7 @@ object CookieRefresh {
             }
 
             val fresh = cookies["aupd_token"]?.takeIf { candidate ->
-                candidate.isNotBlank() && ((old != null && candidate != old) || TokenUtils.isFreshJwt(candidate))
+                isValidRotatedAupdToken(candidate = candidate, previous = old)
             } ?: run {
                 MeshAntiFraudGuard.recordCookieRefreshFailure(hardBlock = false)
                 Log.d(TAG, "cookie refresh: aupd_token was not rotated")
@@ -239,17 +241,41 @@ object CookieRefresh {
         }
     }
 
+    internal fun isValidRotatedAupdToken(candidate: String?, previous: String?): Boolean {
+        val clean = candidate?.trim().orEmpty()
+        if (clean.isBlank() || clean.equals("deleted", ignoreCase = true)) return false
+        if (!TokenUtils.isFreshJwt(clean)) return false
+        return previous == null || clean != previous || TokenUtils.isFreshJwt(clean)
+    }
+
+    internal fun applySetCookieHeader(rawHeader: String, cookies: MutableMap<String, String>) {
+        val parts = rawHeader.split(';')
+        val pair = parts.firstOrNull()?.trim().orEmpty()
+        val idx = pair.indexOf('=')
+        if (idx <= 0) return
+        val name = pair.substring(0, idx).trim()
+        val value = pair.substring(idx + 1).trim()
+        if (name.isEmpty()) return
+        val isDeletedDirective = value.isEmpty() ||
+            value.equals("deleted", ignoreCase = true) ||
+            parts.drop(1).any { attr ->
+                val trimmedAttr = attr.trim()
+                trimmedAttr.equals("max-age=0", ignoreCase = true) ||
+                    trimmedAttr.startsWith("max-age=-", ignoreCase = true)
+            }
+        if (isDeletedDirective) {
+            cookies.remove(name)
+        } else {
+            cookies[name] = value
+        }
+    }
+
     private fun storeCookies(connection: HttpURLConnection, cookies: MutableMap<String, String>) {
         val fields = runCatching { connection.headerFields }.getOrNull() ?: return
         for ((key, values) in fields) {
             if (key == null || !key.equals("Set-Cookie", ignoreCase = true)) continue
             for (raw in values) {
-                val pair = raw.substringBefore(';').trim()
-                val idx = pair.indexOf('=')
-                if (idx <= 0) continue
-                val name = pair.substring(0, idx).trim()
-                val value = pair.substring(idx + 1).trim()
-                if (name.isNotEmpty() && value.isNotEmpty()) cookies[name] = value
+                applySetCookieHeader(raw, cookies)
             }
         }
     }

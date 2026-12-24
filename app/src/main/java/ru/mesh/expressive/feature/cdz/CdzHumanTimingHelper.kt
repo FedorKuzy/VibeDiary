@@ -91,9 +91,97 @@ object CdzHumanTimingHelper {
         """(?imu)^[ \t]*(?:"?(?:human_seconds|humanSeconds|recommended_seconds)"?)\s*[:=]\s*~?\s*(\d+(?:[.,]\d+)?)""",
     )
 
+    private val SECTION_HEADER_REGEX = Regex(
+        """(?imu)^[ \t]*(?:#{1,6}\s*|={2,}\s*|-{2,}\s*|\*{2}\s*)?(?:тест|test)\s*(?:#|№)?\s*(\d+)(?:\b[^\n]*)?$""",
+    )
+
     /**
-     * Extracts Russian school grade number `1..11` from a class name like `"10-А"`, `"8Б"`, `"11 «А»"`, `"7 класс"`.
+     * Strips `//` and `/* ... */` comments and trailing commas before `}` or `]` outside JSON strings,
+     * so slightly relaxed LLM JSON output parses reliably with `org.json`.
      */
+    fun sanitizeRelaxedJson(raw: String): String {
+        if (raw.isEmpty()) return raw
+        // Pass 1: strip // and /* ... */ comments outside strings (preserving URLs like https://)
+        val noComments = StringBuilder(raw.length)
+        var i = 0
+        var inString = false
+        var escaped = false
+        while (i < raw.length) {
+            val ch = raw[i]
+            if (inString) {
+                noComments.append(ch)
+                if (escaped) {
+                    escaped = false
+                } else if (ch == '\\') {
+                    escaped = true
+                } else if (ch == '"') {
+                    inString = false
+                }
+                i++
+                continue
+            }
+            if (ch == '"') {
+                inString = true
+                noComments.append(ch)
+                i++
+                continue
+            }
+            if (ch == '/' && i + 1 < raw.length) {
+                val next = raw[i + 1]
+                if (next == '/' && (i == 0 || raw[i - 1] != ':')) {
+                    i += 2
+                    while (i < raw.length && raw[i] != '\n') i++
+                    continue
+                }
+                if (next == '*') {
+                    i += 2
+                    while (i + 1 < raw.length && !(raw[i] == '*' && raw[i + 1] == '/')) i++
+                    i = if (i + 1 < raw.length) i + 2 else raw.length
+                    continue
+                }
+            }
+            noComments.append(ch)
+            i++
+        }
+
+        // Pass 2: strip trailing commas before '}' or ']' outside strings
+        val clean = StringBuilder(noComments.length)
+        inString = false
+        escaped = false
+        i = 0
+        while (i < noComments.length) {
+            val ch = noComments[i]
+            if (inString) {
+                clean.append(ch)
+                if (escaped) {
+                    escaped = false
+                } else if (ch == '\\') {
+                    escaped = true
+                } else if (ch == '"') {
+                    inString = false
+                }
+                i++
+                continue
+            }
+            if (ch == '"') {
+                inString = true
+                clean.append(ch)
+                i++
+                continue
+            }
+            if (ch == ',') {
+                var j = i + 1
+                while (j < noComments.length && noComments[j].isWhitespace()) j++
+                if (j < noComments.length && (noComments[j] == '}' || noComments[j] == ']')) {
+                    i++
+                    continue
+                }
+            }
+            clean.append(ch)
+            i++
+        }
+        return clean.toString()
+    }
     fun extractGradeNumber(className: String?): Int? {
         val trimmed = className?.trim().orEmpty()
         if (trimmed.isEmpty()) return null
@@ -333,6 +421,46 @@ object CdzHumanTimingHelper {
             }
         }
 
+        // If still empty and testCount > 1, support multi-section responses (### Тест 1 ... ### Тест 2 ...)
+        // or multiple fenced JSON blocks each carrying its own human_minutes.
+        if (result.isEmpty() && testCount > 1) {
+            val sectionMatches = SECTION_HEADER_REGEX.findAll(trimmed).toList()
+            if (sectionMatches.isNotEmpty()) {
+                for (i in sectionMatches.indices) {
+                    val m = sectionMatches[i]
+                    val start = m.range.last + 1
+                    val end = if (i + 1 < sectionMatches.size) sectionMatches[i + 1].range.first else trimmed.length
+                    val body = trimmed.substring(start, end).trim()
+                    if (body.isBlank()) continue
+                    val num = m.groupValues[1].toIntOrNull()
+                    val slot = when {
+                        num != null && num in 1..testCount -> num - 1
+                        i < testCount -> i
+                        else -> -1
+                    }
+                    if (slot in 0 until testCount) {
+                        parseSingleHumanSeconds(body)?.let { sec ->
+                            result.putIfAbsent(slot, sec)
+                        }
+                    }
+                }
+            } else {
+                val fencedBlocks = FENCED_BLOCK_REGEX.findAll(trimmed)
+                    .map { it.groupValues[1].trim() }
+                    .filter { it.isNotBlank() }
+                    .toList()
+                if (fencedBlocks.size >= 2) {
+                    fencedBlocks.forEachIndexed { idx, block ->
+                        if (idx in 0 until testCount) {
+                            parseSingleHumanSeconds(block)?.let { sec ->
+                                result.putIfAbsent(idx, sec)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // If still empty and testCount == 1, try plain single parser
         if (result.isEmpty() && testCount == 1) {
             parseSingleHumanSeconds(trimmed)?.let { result[0] = it }
@@ -458,21 +586,24 @@ object CdzHumanTimingHelper {
 
     private fun extractJsonCandidates(raw: String): List<String> {
         val candidates = mutableListOf<String>()
+        fun addUnique(slice: String) {
+            if (slice.isNotBlank() && slice !in candidates) candidates += slice
+        }
         for (match in FENCED_BLOCK_REGEX.findAll(raw)) {
             val block = match.groupValues[1].trim()
             if (block.isEmpty()) continue
-            if (block.startsWith("{") || block.startsWith("[")) {
-                candidates += block
+            val sanitizedBlock = sanitizeRelaxedJson(block).trim()
+            if (sanitizedBlock.startsWith("{") || sanitizedBlock.startsWith("[")) {
+                addUnique(sanitizedBlock)
             } else {
-                findBalancedJsonSlices(block).forEach { candidates += it }
+                findBalancedJsonSlices(block).forEach(::addUnique)
             }
         }
-        if (raw.startsWith("{") || raw.startsWith("[")) {
-            candidates += raw
+        val sanitizedRaw = sanitizeRelaxedJson(raw).trim()
+        if (sanitizedRaw.startsWith("{") || sanitizedRaw.startsWith("[")) {
+            addUnique(sanitizedRaw)
         }
-        findBalancedJsonSlices(raw).forEach { slice ->
-            if (slice !in candidates) candidates += slice
-        }
+        findBalancedJsonSlices(raw).forEach(::addUnique)
         return candidates
     }
 
@@ -488,13 +619,14 @@ object CdzHumanTimingHelper {
             val end = findBalancedEnd(raw, pos)
             if (end != null) {
                 val slice = raw.substring(pos, end + 1)
+                val normalized = sanitizeRelaxedJson(slice)
                 val valid = if (ch == '{') {
-                    runCatching { JSONObject(slice) }.isSuccess
+                    runCatching { JSONObject(normalized) }.isSuccess
                 } else {
-                    runCatching { JSONArray(slice) }.isSuccess
+                    runCatching { JSONArray(normalized) }.isSuccess
                 }
                 if (valid) {
-                    slices += slice
+                    slices += normalized
                     pos = end + 1
                     continue
                 }

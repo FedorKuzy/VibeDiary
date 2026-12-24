@@ -28,7 +28,6 @@ import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-import kotlin.math.abs
 
 enum class ScheduleChangeKind {
     CANCELED,
@@ -391,18 +390,24 @@ class ScheduleChangeDigestReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent?) {
         val appCtx = context.applicationContext
-        val action = intent?.action
-        if (action == Intent.ACTION_BOOT_COMPLETED ||
-            action == Intent.ACTION_TIME_CHANGED ||
-            action == Intent.ACTION_TIMEZONE_CHANGED
-        ) {
-            ScheduleChangeNotificationHelper.reschedulePendingDigests(appCtx)
-            return
-        }
+        runCatching {
+            val action = intent?.action
+            val isExactAlarmPermChanged = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                action == AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED
+            if (action == Intent.ACTION_BOOT_COMPLETED ||
+                action == Intent.ACTION_MY_PACKAGE_REPLACED ||
+                action == Intent.ACTION_TIME_CHANGED ||
+                action == Intent.ACTION_TIMEZONE_CHANGED ||
+                isExactAlarmPermChanged
+            ) {
+                ScheduleChangeNotificationHelper.reschedulePendingDigests(appCtx)
+                return
+            }
 
-        val slot = intent?.getStringExtra(ScheduleChangeNotificationHelper.EXTRA_DIGEST_SLOT)
-            ?: ScheduleChangeNotificationHelper.DIGEST_SLOT_MORNING
-        ScheduleChangeNotificationHelper.deliverPendingDigest(appCtx, slot)
+            val slot = intent?.getStringExtra(ScheduleChangeNotificationHelper.EXTRA_DIGEST_SLOT)
+                ?: ScheduleChangeNotificationHelper.DIGEST_SLOT_MORNING
+            ScheduleChangeNotificationHelper.deliverPendingDigest(appCtx, slot)
+        }
     }
 }
 
@@ -424,7 +429,8 @@ object ScheduleChangeNotificationHelper {
     private const val NOTIF_ID_MORNING_DIGEST = 48412
 
     private val gson = Gson()
-    private val SHORT_RU_DATE_FMT = DateTimeFormatter.ofPattern("d MMM", Locale("ru"))
+    private val pendingLock = Any()
+    private val SHORT_RU_DATE_FMT = DateTimeFormatter.ofPattern("d MMM", Locale.forLanguageTag("ru"))
 
     fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -635,9 +641,14 @@ object ScheduleChangeNotificationHelper {
         val filteredEvents = ScheduleChangeDetector.filterEvents(candidateEvents, advSettings)
         if (filteredEvents.isEmpty()) return
 
-        val seen = sessionManager.scheduleNotifySeenKeys.toMutableSet()
-        val unseenEvents = filteredEvents.filter { ev -> seen.add(ev.dedupKey) }
-        sessionManager.scheduleNotifySeenKeys = seen
+        val unseenEvents = synchronized(pendingLock) {
+            val seen = sessionManager.scheduleNotifySeenKeys.toMutableSet()
+            val unseen = filteredEvents.filter { ev -> seen.add(ev.dedupKey) }
+            if (unseen.isNotEmpty()) {
+                sessionManager.scheduleNotifySeenKeys = seen
+            }
+            unseen
+        }
 
         if (unseenEvents.isEmpty()) return
 
@@ -693,28 +704,31 @@ object ScheduleChangeNotificationHelper {
      */
     fun deliverPendingDigest(context: Context, slot: String) {
         val appCtx = context.applicationContext
-        val allQueued = loadPendingChanges(appCtx)
-        if (allQueued.isEmpty()) return
-
         val today = LocalDate.now()
         val todayStr = today.toString()
         val tomorrowStr = today.plusDays(1).toString()
 
-        // Drop stale entries from past days
-        val nonStale = allQueued.filter { item ->
-            val d = ScheduleChangeDetector.normalizeDateKey(item.dateStr)
-            d.isBlank() || d >= todayStr
-        }
+        val forThisSlot = synchronized(pendingLock) {
+            val allQueued = loadPendingChanges(appCtx)
+            if (allQueued.isEmpty()) return
 
-        // Evening digest delivers EVENING items (preserving any MORNING items if present);
-        // Morning digest delivers everything remaining so nothing missed overnight/offline is lost.
-        val (forThisSlot, remaining) = if (slot == DIGEST_SLOT_EVENING) {
-            nonStale.partition { it.slot != DIGEST_SLOT_MORNING }
-        } else {
-            nonStale to emptyList()
-        }
+            // Drop stale entries from past days
+            val nonStale = allQueued.filter { item ->
+                val d = ScheduleChangeDetector.normalizeDateKey(item.dateStr)
+                d.isBlank() || d >= todayStr
+            }
 
-        savePendingChanges(appCtx, remaining)
+            // Evening digest delivers EVENING items (preserving any MORNING items if present);
+            // Morning digest delivers everything remaining so nothing missed overnight/offline is lost.
+            val (selected, remaining) = if (slot == DIGEST_SLOT_EVENING) {
+                nonStale.partition { it.slot != DIGEST_SLOT_MORNING }
+            } else {
+                nonStale to emptyList()
+            }
+
+            savePendingChanges(appCtx, remaining)
+            selected
+        }
 
         val sessionManager = runCatching { SessionManager(appCtx) }.getOrNull()
         if (sessionManager != null && (!sessionManager.marksNotifyEnabled || !sessionManager.scheduleNotifyChanges)) {
@@ -776,11 +790,14 @@ object ScheduleChangeNotificationHelper {
     ) {
         val appCtx = context.applicationContext
         val todayStr = LocalDate.now().toString()
-        val nonStale = loadPendingChanges(appCtx).filter { item ->
-            val d = ScheduleChangeDetector.normalizeDateKey(item.dateStr)
-            d.isBlank() || d >= todayStr
+        val nonStale = synchronized(pendingLock) {
+            val filtered = loadPendingChanges(appCtx).filter { item ->
+                val d = ScheduleChangeDetector.normalizeDateKey(item.dateStr)
+                d.isBlank() || d >= todayStr
+            }
+            savePendingChanges(appCtx, filtered)
+            filtered
         }
-        savePendingChanges(appCtx, nonStale)
 
         if (nonStale.isEmpty()) {
             cancelAllDigestAlarms(appCtx)
@@ -862,18 +879,23 @@ object ScheduleChangeNotificationHelper {
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        runCatching {
-            val canExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                alarmManager.canScheduleExactAlarms()
-            } else {
-                true
-            }
+        val canExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            runCatching { alarmManager.canScheduleExactAlarms() }.getOrDefault(false)
+        } else {
+            true
+        }
+        try {
             if (canExact) {
                 alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pi)
             } else {
                 alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pi)
             }
-        }.onFailure { err ->
+        } catch (se: SecurityException) {
+            Log.w(TAG, "Exact schedule digest alarm denied ($slot), falling back: ${se.message}")
+            runCatching {
+                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pi)
+            }
+        } catch (err: Throwable) {
             Log.w(TAG, "Exact schedule digest alarm failed ($slot), falling back: ${err.message}")
             runCatching {
                 alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pi)
@@ -886,7 +908,7 @@ object ScheduleChangeNotificationHelper {
         events: List<ScheduleChangeEvent>,
         slot: String,
         nowMs: Long = System.currentTimeMillis()
-    ) {
+    ) = synchronized(pendingLock) {
         if (events.isEmpty()) return
         val existing = loadPendingChanges(context).toMutableList()
         val existingKeys = existing.map { it.dedupKey }.toMutableSet()
@@ -962,7 +984,7 @@ object ScheduleChangeNotificationHelper {
                 .setContentIntent(pi)
                 .build()
             try {
-                val id = 6500 + abs(ev.dedupKey.hashCode() % 10000)
+                val id = 6500 + ((ev.dedupKey.hashCode() and 0x7FFFFFFF) % 10000)
                 nm.notify(id, notif)
             } catch (_: SecurityException) {
             }

@@ -21,6 +21,7 @@ object CdzLocalResultCache {
     private const val KEY_ENTRIES = "entries_v1"
     internal const val TTL_MS = 24L * 60L * 60L * 1000L
 
+    private val lock = Any()
     private val _version = MutableStateFlow(0L)
     val version: StateFlow<Long> = _version.asStateFlow()
 
@@ -101,13 +102,15 @@ object CdzLocalResultCache {
             completedAtMs = nowMs,
         )
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val current = readAll(prefs).filterNot { it.completedAtMs <= nowMs - TTL_MS }.toMutableList()
-        current.removeAll { existing ->
-            existing.scope == scope && existing.matches(normalizedMat, normalizedHw, normalizedChal)
+        synchronized(lock) {
+            val current = readAll(prefs).filterNot { it.completedAtMs <= nowMs - TTL_MS }.toMutableList()
+            current.removeAll { existing ->
+                existing.scope == scope && existing.matches(normalizedMat, normalizedHw, normalizedChal)
+            }
+            current.add(entry)
+            writeAll(prefs, current)
+            _version.value = _version.value + 1L
         }
-        current.add(entry)
-        writeAll(prefs, current)
-        _version.value = _version.value + 1L
     }
 
     fun hasCachedCompletion(
@@ -120,7 +123,7 @@ object CdzLocalResultCache {
         val appCtx = context?.applicationContext ?: return false
         val scope = scopeOf(sessionManager)
         val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val all = readAll(prefs)
+        val all = synchronized(lock) { readAll(prefs) }
         if (all.isEmpty()) return false
         val challengeId = extractChallengeId(digitalTestUrl)
         return all.any { entry ->
@@ -143,45 +146,47 @@ object CdzLocalResultCache {
         val appCtx = context?.applicationContext ?: return item
         val scope = scopeOf(sessionManager)
         val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val all = readAll(prefs)
-        if (all.isEmpty()) return item
+        return synchronized(lock) {
+            val all = readAll(prefs)
+            if (all.isEmpty()) return@synchronized item
 
-        val pruned = all.filter { nowMs - it.completedAtMs < TTL_MS }
-        val dirty = pruned.size != all.size
-        val itemChallenge = extractChallengeId(item.url)
-        val matched = pruned.firstOrNull { entry ->
-            entry.scope == scope && entry.matches(item.materialUuid, item.homeworkEntryId, itemChallenge)
-        }
-        if (matched == null) {
-            if (dirty) writeAll(prefs, pruned)
-            return item
-        }
+            val pruned = all.filter { nowMs - it.completedAtMs < TTL_MS }
+            val dirty = pruned.size != all.size
+            val itemChallenge = extractChallengeId(item.url)
+            val matched = pruned.firstOrNull { entry ->
+                entry.scope == scope && entry.matches(item.materialUuid, item.homeworkEntryId, itemChallenge)
+            }
+            if (matched == null) {
+                if (dirty) writeAll(prefs, pruned)
+                return@synchronized item
+            }
 
-        val outcome = reconcile(
-            cached = matched,
-            serverIsDone = item.isDone,
-            serverNeedsReview = item.needsReview,
-            serverScoreText = item.resultScoreText,
-            nowMs = nowMs,
-        )
-        return when (outcome) {
-            is ReconcileResult.KeepServer -> {
-                if (dirty) writeAll(prefs, pruned)
-                item
-            }
-            is ReconcileResult.EvictAndKeepServer -> {
-                val updated = pruned.filterNot { it == outcome.evicted }
-                writeAll(prefs, updated)
-                item.copy(isCached = false)
-            }
-            is ReconcileResult.UseCached -> {
-                if (dirty) writeAll(prefs, pruned)
-                item.copy(
-                    isDone = true,
-                    needsReview = if (outcome.entry.score >= 0) false else item.needsReview,
-                    resultScoreText = outcome.entry.scoreText ?: item.resultScoreText,
-                    isCached = true,
-                )
+            val outcome = reconcile(
+                cached = matched,
+                serverIsDone = item.isDone,
+                serverNeedsReview = item.needsReview,
+                serverScoreText = item.resultScoreText,
+                nowMs = nowMs,
+            )
+            when (outcome) {
+                is ReconcileResult.KeepServer -> {
+                    if (dirty) writeAll(prefs, pruned)
+                    item
+                }
+                is ReconcileResult.EvictAndKeepServer -> {
+                    val updated = pruned.filterNot { it == outcome.evicted }
+                    writeAll(prefs, updated)
+                    item.copy(isCached = false)
+                }
+                is ReconcileResult.UseCached -> {
+                    if (dirty) writeAll(prefs, pruned)
+                    item.copy(
+                        isDone = true,
+                        needsReview = if (outcome.entry.score >= 0) false else item.needsReview,
+                        resultScoreText = outcome.entry.scoreText ?: item.resultScoreText,
+                        isCached = true,
+                    )
+                }
             }
         }
     }
@@ -221,9 +226,18 @@ object CdzLocalResultCache {
 
     internal fun extractChallengeId(url: String?): String? {
         if (url.isNullOrBlank()) return null
-        val decoded = runCatching { java.net.URLDecoder.decode(url, "UTF-8") }.getOrDefault(url)
-        return CHALLENGE_REGEX.find(url)?.groupValues?.getOrNull(1)
-            ?: CHALLENGE_REGEX.find(decoded)?.groupValues?.getOrNull(1)
+        CHALLENGE_REGEX.find(url)?.groupValues?.getOrNull(1)?.let { return it }
+        val decoded = runCatching {
+            java.net.URLDecoder.decode(url.replace("+", "%2B"), "UTF-8")
+        }.getOrDefault(url)
+        CHALLENGE_REGEX.find(decoded)?.groupValues?.getOrNull(1)?.let { return it }
+        if (decoded.contains('%')) {
+            val decodedTwice = runCatching {
+                java.net.URLDecoder.decode(decoded.replace("+", "%2B"), "UTF-8")
+            }.getOrDefault(decoded)
+            CHALLENGE_REGEX.find(decodedTwice)?.groupValues?.getOrNull(1)?.let { return it }
+        }
+        return null
     }
 
     internal fun parseServerScore(scoreText: String?): Double? {

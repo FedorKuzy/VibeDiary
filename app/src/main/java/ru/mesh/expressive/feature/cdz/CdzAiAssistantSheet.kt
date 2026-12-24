@@ -1239,14 +1239,22 @@ fun CdzHumanTimingConfirmDialog(
                                     value = currentText,
                                     onValueChange = { txt ->
                                         val digits = txt.filter(Char::isDigit).take(2)
-                                        rawTextByIndex = rawTextByIndex + (entry.index to digits)
                                         val parsed = digits.toIntOrNull()
                                         if (parsed != null) {
-                                            minutesByIndex = minutesByIndex + (
-                                                entry.index to parsed.coerceIn(0, CdzHumanTimingHelper.MAX_HUMAN_MINUTES)
+                                            val clamped = parsed.coerceIn(0, CdzHumanTimingHelper.MAX_HUMAN_MINUTES)
+                                            minutesByIndex = minutesByIndex + (entry.index to clamped)
+                                            rawTextByIndex = rawTextByIndex + (
+                                                entry.index to if (parsed > CdzHumanTimingHelper.MAX_HUMAN_MINUTES) {
+                                                    clamped.toString()
+                                                } else {
+                                                    digits
+                                                }
                                             )
-                                        } else if (digits.isEmpty()) {
-                                            minutesByIndex = minutesByIndex + (entry.index to 0)
+                                        } else {
+                                            rawTextByIndex = rawTextByIndex + (entry.index to digits)
+                                            if (digits.isEmpty()) {
+                                                minutesByIndex = minutesByIndex + (entry.index to 0)
+                                            }
                                         }
                                     },
                                     singleLine = true,

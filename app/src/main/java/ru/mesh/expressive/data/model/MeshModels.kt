@@ -717,11 +717,13 @@ data class SubjectSummary(
 
     fun getCurrentPeriodAverage(
         showWeighted: Boolean,
-        todayIso: String = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+        todayIso: String = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date()),
+        periodMode: String = "AUTO"
     ): Double {
-        val activePeriod = periods.firstOrNull { p ->
+        val candidatePeriods = filterPeriodsForStudyMode(periods, periodMode)
+        val activePeriod = candidatePeriods.firstOrNull { p ->
             p.startDate.isNotBlank() && p.endDate.isNotBlank() && todayIso in p.startDate..p.endDate
-        } ?: periods.lastOrNull { it.marks.isNotEmpty() || it.average > 0.0 }
+        } ?: candidatePeriods.lastOrNull { it.marks.isNotEmpty() || it.average > 0.0 }
 
         if (activePeriod != null) {
             val periodValid = activePeriod.marks.ifEmpty {
@@ -744,6 +746,32 @@ data class SubjectSummary(
     }
 
     companion object {
+        fun periodKeywordForMode(periodMode: String?): String? = when (periodMode?.trim()?.uppercase(java.util.Locale.ROOT)) {
+            "QUARTERS" -> "четверт"
+            "TRIMESTERS" -> "триместр"
+            "SEMESTERS" -> "полугод"
+            "MODULES" -> "модул"
+            else -> null
+        }
+
+        fun matchesStudyPeriodMode(title: String?, periodMode: String?): Boolean {
+            val kw = periodKeywordForMode(periodMode) ?: return true
+            val low = title.orEmpty().trim().lowercase(java.util.Locale.ROOT)
+            if (low.isBlank()) return false
+            return when (kw) {
+                "полугод" -> low.contains("полугод") || low.contains("семестр")
+                else -> low.contains(kw)
+            }
+        }
+
+        fun filterPeriodsForStudyMode(
+            periods: List<SubjectPeriodInfo>,
+            periodMode: String?
+        ): List<SubjectPeriodInfo> {
+            val kw = periodKeywordForMode(periodMode) ?: return periods
+            return periods.filter { matchesStudyPeriodMode(it.title, periodMode) }
+        }
+
         fun computeMarksAverage(
             marksList: List<MarkItem>,
             showWeighted: Boolean,

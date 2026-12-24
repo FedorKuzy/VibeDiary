@@ -12,6 +12,7 @@ import retrofit2.converter.gson.GsonConverterFactory
 import retrofit2.http.*
 import ru.mesh.expressive.data.model.*
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 data class WorksSortingDTO(
     @SerializedName("orderBy")
@@ -1213,14 +1214,13 @@ object MeshNetworkClient {
     var currentAuthTokenProvider: (() -> String?)? = null
     var synchronousTokenRefresher: ((failedToken: String?, is403Refresh: Boolean) -> TokenRefreshOutcome)? = null
 
-    @Volatile
-    private var lastUnauthorizedNotifyMs: Long = 0L
+    private val lastUnauthorizedNotifyMs = AtomicLong(0L)
 
     @Volatile
     private var last403RefreshMs: Long = 0L
 
     fun resetAuthState() {
-        lastUnauthorizedNotifyMs = 0L
+        lastUnauthorizedNotifyMs.set(0L)
         last403RefreshMs = 0L
     }
 
@@ -1437,7 +1437,7 @@ object MeshNetworkClient {
             val reqBody = request.body
             // Не ставим Content-Type: application/json на не-null пустой POST (например, markHomeworkDone), иначе бэкенд падает с 400/500 при разборе JSON.
             val hasJsonCandidateBody = reqBody == null ||
-                (reqBody !is okhttp3.MultipartBody && reqBody.contentLength() != 0L)
+                (reqBody !is okhttp3.MultipartBody && runCatching { reqBody.contentLength() }.getOrDefault(-1L) != 0L)
             if (request.header("Content-Type") == null && hasJsonCandidateBody) {
                 reqBuilder.addHeader("Content-Type", "application/json")
                 reqChanged = true
@@ -1494,8 +1494,8 @@ object MeshNetworkClient {
 
     private fun notifyUnauthorizedThrottled(windowMs: Long = 5_000L) {
         val now = System.currentTimeMillis()
-        if (now - lastUnauthorizedNotifyMs > windowMs) {
-            lastUnauthorizedNotifyMs = now
+        val prev = lastUnauthorizedNotifyMs.get()
+        if (now - prev > windowMs && lastUnauthorizedNotifyMs.compareAndSet(prev, now)) {
             onUnauthorizedListener?.invoke()
         }
     }
@@ -1535,13 +1535,14 @@ object MeshNetworkClient {
         }
 
         val response = chain.proceed(activeRequest)
+        var errorSnippet = ""
         if (!response.isSuccessful && response.code !in 300..399) {
-            val snippet = try {
+            errorSnippet = try {
                 response.peekBody(512).string().replace("\n", " ")
             } catch (_: Exception) { "" }
             ru.mesh.expressive.util.RegionDiagnosticsLog.log(
                 "MESH_HTTP",
-                "${activeRequest.method} $path -> ${response.code} $snippet"
+                "${activeRequest.method} $path -> ${response.code} $errorSnippet"
             )
         }
 
@@ -1551,6 +1552,14 @@ object MeshNetworkClient {
             ru.mesh.expressive.util.RegionDiagnosticsLog.log(
                 "ANTIFRAUD",
                 "HTTP 429 on $path, pause ${pauseMs / 1000}s (skip refresh)"
+            )
+            return@Interceptor response
+        }
+        if (response.code == 403 && MeshAntiFraudGuard.isSuspiciousOrBlocked(response.code, errorSnippet)) {
+            MeshAntiFraudGuard.recordRateLimit(response.header("Retry-After"), now)
+            ru.mesh.expressive.util.RegionDiagnosticsLog.log(
+                "ANTIFRAUD",
+                "HTTP 403 suspicious/WAF on $path (skip refresh)"
             )
             return@Interceptor response
         }
@@ -1583,7 +1592,9 @@ object MeshNetworkClient {
                     response.close()
                     val retriedRequest = rebuildRequestWithToken(activeRequest, freshToken, markRetried = true)
                     val retryResponse = chain.proceed(retriedRequest)
-                    if (retryResponse.code == 401 && isCoreDiaryEndpoint(path)) {
+                    if (retryResponse.code == 429) {
+                        MeshAntiFraudGuard.recordRateLimit(retryResponse.header("Retry-After"))
+                    } else if (retryResponse.code == 401 && isCoreDiaryEndpoint(path)) {
                         notifyUnauthorizedThrottled()
                     }
                     return@Interceptor retryResponse

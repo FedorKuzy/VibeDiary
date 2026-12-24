@@ -30,7 +30,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -41,6 +40,8 @@ import androidx.compose.foundation.shape.CornerSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.DirectionsWalk
+import androidx.compose.material.icons.automirrored.rounded.StickyNote2
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -67,6 +68,7 @@ import ru.mesh.expressive.ui.components.M3WavyProgressIndicator
 import ru.mesh.expressive.util.BackpackChecklistItem
 import ru.mesh.expressive.util.BellCountdownState
 import ru.mesh.expressive.util.BellPhase
+import ru.mesh.expressive.util.ClassChatDigestDialog
 import ru.mesh.expressive.util.DayWorkloadSummary
 import ru.mesh.expressive.util.FocusTimerManager
 import ru.mesh.expressive.util.LessonSearchMatch
@@ -91,6 +93,7 @@ import ru.mesh.expressive.ui.components.ExpressivePullToRefreshBox
 import ru.mesh.expressive.ui.components.HiddenSubjectsBannerPill
 import ru.mesh.expressive.ui.components.SubjectCustomizationSheet
 import ru.mesh.expressive.ui.components.SubjectExpressiveIconBadge
+import ru.mesh.expressive.ui.components.rememberExpressiveHaptics
 import ru.mesh.expressive.ui.components.expressiveBounceClick
 import ru.mesh.expressive.ui.components.formatWeightSuperscript
 import ru.mesh.expressive.ui.components.privacyCategoryBlur
@@ -195,6 +198,8 @@ fun ScheduleScreen(viewModel: MeshMainViewModel) {
     val advSettings by VibeAdvancedSettingsStore.state.collectAsState()
     val subjectCustomization by SubjectCustomizationStore.state.collectAsState()
     var showSubjectsSheet by remember { mutableStateOf(false) }
+    var showTomorrowDigestDialog by remember { mutableStateOf(false) }
+    val expressiveHaptics = rememberExpressiveHaptics()
     LaunchedEffect(context) {
         VibeAdvancedSettingsStore.load(context)
         SubjectCustomizationStore.ensureLoaded(context)
@@ -272,15 +277,16 @@ fun ScheduleScreen(viewModel: MeshMainViewModel) {
     val currentMonthYear = remember(weekDays) {
         val firstDateStr = weekDays.firstOrNull()?.dateStr ?: ""
         val parsed = try { sdf.parse(firstDateStr) } catch (_: Exception) { null }
+        val ruLocale = java.util.Locale.forLanguageTag("ru")
         if (parsed != null) {
-            val month = java.text.SimpleDateFormat("LLLL", java.util.Locale("ru")).format(parsed)
-                .replaceFirstChar { if (it.isLowerCase()) it.titlecase(java.util.Locale("ru")) else it.toString() }
+            val month = java.text.SimpleDateFormat("LLLL", ruLocale).format(parsed)
+                .replaceFirstChar { if (it.isLowerCase()) it.titlecase(ruLocale) else it.toString() }
             val year = java.text.SimpleDateFormat("yyyy", java.util.Locale.getDefault()).format(parsed)
             "$month $year"
         } else {
             val cal = java.util.Calendar.getInstance()
-            val month = java.text.SimpleDateFormat("LLLL", java.util.Locale("ru")).format(cal.time)
-                .replaceFirstChar { if (it.isLowerCase()) it.titlecase(java.util.Locale("ru")) else it.toString() }
+            val month = java.text.SimpleDateFormat("LLLL", ruLocale).format(cal.time)
+                .replaceFirstChar { if (it.isLowerCase()) it.titlecase(ruLocale) else it.toString() }
             val year = cal.get(java.util.Calendar.YEAR)
             "$month $year"
         }
@@ -620,7 +626,10 @@ fun ScheduleScreen(viewModel: MeshMainViewModel) {
             val targetDate = if (inToday >= 0 && selectedDayIndex == todayDayOfWeekIndex) todayDateStr else tomorrowDateStr
             val targetHasBanner = targetDate == todayDateStr &&
                 ScheduleSmartHelper.computeBellCountdown(todayDisplay, java.time.LocalTime.now()) != null
-            val headerItemsCount = 1 + (if (targetHasBanner) 1 else 0) + 1
+            val headerItemsCount = 1 +
+                (if (targetHasBanner) 1 else 0) +
+                1 +
+                (if (subjectCustomization.hiddenSubjects.isNotEmpty()) 1 else 0)
             listState.animateScrollToItem(headerItemsCount + idx)
         }
         viewModel.clearPendingScheduleSubjectScroll()
@@ -1251,6 +1260,10 @@ fun ScheduleScreen(viewModel: MeshMainViewModel) {
                         showWeekWorkload = showWeekWorkload,
                         onOpenBackpack = { showBackpackDialog = true },
                         onOpenSubjects = { showSubjectsSheet = true },
+                        onOpenTomorrowDigest = {
+                            expressiveHaptics.tap()
+                            showTomorrowDigestDialog = true
+                        },
                         onToggleWeekWorkload = { showWeekWorkload = !showWeekWorkload }
                     )
                 }
@@ -1658,6 +1671,17 @@ fun ScheduleScreen(viewModel: MeshMainViewModel) {
             onDismiss = { showSubjectsSheet = false }
         )
     }
+
+    if (showTomorrowDigestDialog) {
+        val tomorrowLessonsForDigest = weekSchedule[tomorrowDateStr]?.takeIf { it.isNotEmpty() } ?: scheduleTomorrow
+        ClassChatDigestDialog(
+            dateIso = tomorrowDateStr,
+            lessons = tomorrowLessonsForDigest,
+            homeworks = homeworkList,
+            subjectCustomState = subjectCustomization,
+            onDismiss = { showTomorrowDigestDialog = false }
+        )
+    }
 }
 
 @Composable
@@ -1902,6 +1926,7 @@ private fun ScheduleQuickWorkloadStrip(
     showWeekWorkload: Boolean,
     onOpenBackpack: () -> Unit,
     onOpenSubjects: () -> Unit = {},
+    onOpenTomorrowDigest: () -> Unit = {},
     onToggleWeekWorkload: () -> Unit
 ) {
     Column(
@@ -1964,6 +1989,33 @@ private fun ScheduleQuickWorkloadStrip(
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        maxLines = 1
+                    )
+                }
+            }
+
+            // 1c. Tomorrow class chat digest pill (v5.3.0)
+            Surface(
+                onClick = onOpenTomorrowDigest,
+                shape = PillShape,
+                color = MaterialTheme.colorScheme.tertiaryContainer
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Forum,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = "Сводка на завтра",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer,
                         maxLines = 1
                     )
                 }
@@ -2766,7 +2818,7 @@ fun DetailedLessonCard(
     onClick: (() -> Unit)? = null
 ) {
     val displaySubject = remember(lesson.subject, subjectCustomization) {
-        SubjectCustomizationStore.formatDisplayName(lesson.subject, subjectCustomization)
+        SubjectCustomizationStore.formatNameWithoutEmoji(lesson.subject, subjectCustomization)
     }
     val isControlWork = lesson.isControlWork ||
         lesson.lessonFormName?.contains("Контрольн", ignoreCase = true) == true
@@ -2901,7 +2953,7 @@ fun DetailedLessonCard(
                                     if (hasMark) {
                                         val isPt = lesson.isPoint || lesson.rawMark?.endsWith(".") == true || lesson.rawMark == "."
                                         val baseText = when {
-                                            !lesson.rawMark.isNullOrBlank() -> lesson.rawMark!!
+                                            !lesson.rawMark.isNullOrBlank() -> lesson.rawMark
                                             isPt -> if (lesson.mark != null) "${lesson.mark}." else "•"
                                             lesson.mark != null -> "${lesson.mark}"
                                             else -> "•"
@@ -3260,7 +3312,7 @@ fun DetailedLessonCard(
                             if (hasDetailedMark) {
                                 val isPt = lesson.isPoint || lesson.rawMark?.endsWith(".") == true || lesson.rawMark == "."
                                 val baseText = when {
-                                    !lesson.rawMark.isNullOrBlank() -> lesson.rawMark!!
+                                    !lesson.rawMark.isNullOrBlank() -> lesson.rawMark
                                     isPt -> if (lesson.mark != null) "${lesson.mark}." else "•"
                                     lesson.mark != null -> "${lesson.mark}"
                                     else -> "•"
@@ -3729,7 +3781,7 @@ private fun LessonRoadmapTimelineItem(
     onClick: () -> Unit
 ) {
     val displaySubject = remember(lesson.subject, subjectCustomization) {
-        SubjectCustomizationStore.formatDisplayName(lesson.subject, subjectCustomization)
+        SubjectCustomizationStore.formatNameWithoutEmoji(lesson.subject, subjectCustomization)
     }
     val startTime = remember(lesson.startTime) { parseRoadmapHm(lesson.startTime) }
     val endTime = remember(lesson.endTime) { parseRoadmapHm(lesson.endTime) }
@@ -4102,7 +4154,7 @@ private fun LessonRoadmapTimelineItem(
                                 if (hasMark) {
                                     val isPt = lesson.isPoint || lesson.rawMark?.endsWith(".") == true || lesson.rawMark == "."
                                     val baseText = when {
-                                        !lesson.rawMark.isNullOrBlank() -> lesson.rawMark!!
+                                        !lesson.rawMark.isNullOrBlank() -> lesson.rawMark
                                         isPt -> if (lesson.mark != null) "${lesson.mark}." else "•"
                                         lesson.mark != null -> "${lesson.mark}"
                                         else -> "•"
@@ -4198,7 +4250,7 @@ private fun LessonRoadmapTimelineItem(
                             }
                             if (hasNote) {
                                 Icon(
-                                    imageVector = Icons.Rounded.StickyNote2,
+                                    imageVector = Icons.AutoMirrored.Rounded.StickyNote2,
                                     contentDescription = "Есть заметка",
                                     tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(14.dp)
@@ -4316,7 +4368,7 @@ private fun LessonRoadmapTimelineItem(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.DirectionsWalk,
+                                imageVector = Icons.AutoMirrored.Rounded.DirectionsWalk,
                                 contentDescription = null,
                                 modifier = Modifier.size(13.dp),
                                 tint = when {

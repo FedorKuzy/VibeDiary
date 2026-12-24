@@ -37,6 +37,7 @@ import ru.mesh.expressive.feature.marks.ClassWorkMarksInferer
 import ru.mesh.expressive.feature.marks.ClassmateRatingDeltaStore
 import ru.mesh.expressive.feature.marks.ClassmateRatingSnapshot
 import ru.mesh.expressive.feature.marks.RatingDeltaPeriod
+import ru.mesh.expressive.feature.marks.StaggeredTransitionWindow
 import ru.mesh.expressive.util.groupVisitsByDate
 import ru.mesh.expressive.worker.RatingMicroSnapshotPolicy
 import ru.mesh.expressive.worker.RatingMicroSnapshotWorker
@@ -6461,6 +6462,274 @@ class MeshRepository(val sessionManager: SessionManager) {
         emptyList()
     }
 
+    /**
+     * Загружает рейтинг класса за произвольную дату архива [dateIso] (YYYY-MM-DD):
+     * 1. Сначала мгновенно проверяет оффлайн-кэш [ClassmateRatingDeltaStore] для (period, subjectKey, dateIso).
+     * 2. Если снимка нет в кэше — запрашивает [MeshNetworkClient.ratingApi.getClassRank] напрямую за [dateIso],
+     *    преобразует в [List] of [AcademicClassRankItem] и сохраняет в [ClassmateRatingDeltaStore].
+     */
+    suspend fun fetchClassRankForArchiveDate(
+        dateIso: String,
+        period: RatingDeltaPeriod,
+        subjectId: Long? = null
+    ): List<AcademicClassRankItem> = withContext(Dispatchers.IO) {
+        val cleanDate = dateIso.substringBefore("T").trim()
+        if (!Regex("^\\d{4}-\\d{2}-\\d{2}$").matches(cleanDate)) {
+            return@withContext emptyList()
+        }
+        val effectivePeriod = if (subjectId != null) RatingDeltaPeriod.YEAR else period
+        val subjectKey = ClassmateRatingDeltaStore.subjectKeyFor(subjectId)
+        val effectiveGuid = (sessionManager.cachedProfile?.contingentGuid
+            ?: _studentProfile.value.contingentGuid).trim()
+        val dynamicProfileId = sessionManager.profileId.toLongOrNull() ?: 0L
+        val appCtx = sessionManager.appContext
+
+        val classmatesByGuid = _classmates.value
+            .filter { it.contingentGuid.isNotBlank() }
+            .associateBy { it.contingentGuid.trim().lowercase(Locale.ROOT) }
+        val classmatesByPid = _classmates.value
+            .filter { it.profileId > 0L }
+            .associateBy { it.profileId }
+        val classmatesGamifMap = _classmates.value
+            .filter { it.gamificationId.isNotBlank() }
+            .associateBy { it.gamificationId }
+        val liveRanksByGuid = _academicClassRanks.value
+            .filter { it.personId.isNotBlank() }
+            .associateBy { it.personId.trim().lowercase(Locale.ROOT) }
+        val liveRanksByPid = _academicClassRanks.value
+            .filter { it.profileId > 0L }
+            .associateBy { it.profileId }
+
+        fun isPlaceholderName(name: String): Boolean {
+            val trimmed = name.trim()
+            return trimmed.isBlank() ||
+                trimmed.startsWith("Ученик ") ||
+                trimmed.startsWith("Ученик #") ||
+                trimmed == "Одноклассник"
+        }
+
+        // 1. Instant offline cache lookup in ClassmateRatingDeltaStore
+        val cachedSnapshot = ClassmateRatingDeltaStore
+            .listSnapshots(appCtx, effectivePeriod, subjectKey)
+            .firstOrNull { it.dateIso == cleanDate }
+
+        if (cachedSnapshot != null && cachedSnapshot.entries.isNotEmpty()) {
+            val mapped = cachedSnapshot.entries.mapIndexed { idx, entry ->
+                val guid = entry.personId.trim()
+                val lowerGuid = guid.lowercase(Locale.ROOT)
+                val isMe = entry.isCurrentUser ||
+                    (effectiveGuid.isNotBlank() && guid.equals(effectiveGuid, ignoreCase = true))
+                val liveMatch = (if (lowerGuid.isNotBlank()) liveRanksByGuid[lowerGuid] else null)
+                    ?: entry.profileId.takeIf { it > 0L }?.let { liveRanksByPid[it] }
+                val cmMatch = (if (lowerGuid.isNotBlank()) classmatesByGuid[lowerGuid] else null)
+                    ?: entry.profileId.takeIf { it > 0L }?.let { classmatesByPid[it] }
+                val resolvedName = when {
+                    isMe -> "${_studentProfile.value.lastName} ${_studentProfile.value.firstName} (Вы)".trim()
+                    !isPlaceholderName(entry.displayName) -> entry.displayName.trim()
+                    liveMatch != null && !isPlaceholderName(liveMatch.displayName) -> liveMatch.displayName
+                    cmMatch != null -> "${cmMatch.lastName} ${cmMatch.firstName}".trim()
+                    else -> entry.displayName.ifBlank { "Ученик #${idx + 1}" }
+                }
+                val pid = when {
+                    isMe -> dynamicProfileId
+                    entry.profileId > 0L -> entry.profileId
+                    liveMatch != null && liveMatch.profileId > 0L -> liveMatch.profileId
+                    cmMatch != null && cmMatch.profileId > 0L -> cmMatch.profileId
+                    else -> 0L
+                }
+                AcademicClassRankItem(
+                    rankPlace = entry.rankPlace,
+                    averageMark = entry.averageMark,
+                    rankStatus = "stable",
+                    rankPlace30 = if (effectivePeriod == RatingDeltaPeriod.MONTH) entry.rankPlace else 0,
+                    averageMark30 = if (effectivePeriod == RatingDeltaPeriod.MONTH) entry.averageMark else 0.0,
+                    rankStatus30 = "stable",
+                    isCurrentUser = isMe,
+                    personId = guid,
+                    imageId = liveMatch?.imageId,
+                    displayName = resolvedName,
+                    gamificationId = if (isMe) {
+                        _gamificationProfile.value.gamificationId.orEmpty()
+                    } else {
+                        liveMatch?.gamificationId.orEmpty().ifBlank { cmMatch?.gamificationId.orEmpty() }
+                    },
+                    profileId = pid
+                )
+            }
+            return@withContext sortServerRankItems(mapped, effectiveGuid)
+        }
+
+        // 2. Direct MESH network query for archive date
+        if (RegionRegistry.currentRegion.isGosuslugiProvider || RegionRegistry.currentRegion.isCollege) {
+            return@withContext emptyList()
+        }
+        val token = sessionManager.authToken ?: return@withContext emptyList()
+        val bearerToken = if (token.startsWith("Bearer ")) token else "Bearer $token"
+        val effectiveClassUnitId = if (_studentProfile.value.classUnitId > 0) {
+            _studentProfile.value.classUnitId
+        } else {
+            sessionManager.classUnitId
+        }
+        if (effectiveGuid.isBlank() || effectiveClassUnitId <= 0L) {
+            return@withContext emptyList()
+        }
+
+        val resp = runCatching {
+            MeshNetworkClient.ratingApi.getClassRank(
+                token = bearerToken,
+                subsystem = RegionRegistry.currentRegion.mesSubsystem,
+                clientType = "diary-mobile",
+                personId = effectiveGuid,
+                classUnitId = effectiveClassUnitId,
+                date = cleanDate,
+                subjectId = subjectId,
+                cacheControl = null
+            )
+        }.onFailure { e ->
+            android.util.Log.w(
+                "MeshRating",
+                "fetchClassRankForArchiveDate failed date=$cleanDate subjectId=$subjectId: ${e.message}"
+            )
+        }.getOrNull()
+
+        val rankList = if (resp?.isSuccessful == true) resp.body() else null
+        if (rankList.isNullOrEmpty()) {
+            return@withContext emptyList()
+        }
+
+        val resolvedItems = supervisorScope {
+            rankList.mapIndexed { idx, item ->
+                async(Dispatchers.IO) {
+                    val guid = item.personId.orEmpty().trim()
+                    val lowerGuid = guid.lowercase(Locale.ROOT)
+                    val isMe = guid.isNotBlank() && guid.equals(effectiveGuid, ignoreCase = true)
+                    val fallbackItem = AcademicClassRankItem(
+                        rankPlace = item.rank?.rankPlace ?: 0,
+                        averageMark = item.rank?.averageMarkFive ?: 0.0,
+                        rankStatus = item.rank?.rankStatus ?: "stable",
+                        rankPlace30 = item.rank?.rankPlace30 ?: 0,
+                        averageMark30 = item.rank?.averageMarkFive30 ?: 0.0,
+                        rankStatus30 = item.rank?.rankStatus30 ?: "stable",
+                        isCurrentUser = isMe,
+                        personId = guid,
+                        imageId = item.imageId,
+                        displayName = if (isMe) {
+                            "${_studentProfile.value.lastName} ${_studentProfile.value.firstName} (Вы)".trim()
+                        } else {
+                            "Ученик #${idx + 1}"
+                        },
+                        gamificationId = if (isMe) _gamificationProfile.value.gamificationId.orEmpty() else "",
+                        profileId = if (isMe) dynamicProfileId else 0L
+                    )
+                    runCatching {
+                        val existing = if (lowerGuid.isNotBlank()) liveRanksByGuid[lowerGuid] else null
+                        val cm = (if (lowerGuid.isNotBlank()) classmatesByGuid[lowerGuid] else null)
+                            ?: existing?.profileId?.takeIf { it > 0L }?.let { classmatesByPid[it] }
+                        var name = when {
+                            isMe -> "${_studentProfile.value.lastName} ${_studentProfile.value.firstName} (Вы)".trim()
+                            existing != null && !isPlaceholderName(existing.displayName) -> existing.displayName
+                            cm != null -> "${cm.lastName} ${cm.firstName}".trim()
+                            else -> ""
+                        }
+                        var gamifId = if (isMe) {
+                            _gamificationProfile.value.gamificationId.orEmpty()
+                        } else {
+                            existing?.gamificationId.orEmpty().ifBlank { cm?.gamificationId.orEmpty() }
+                        }
+                        var pid = if (isMe) {
+                            dynamicProfileId
+                        } else {
+                            existing?.profileId?.takeIf { it > 0L } ?: cm?.profileId ?: 0L
+                        }
+                        if (!isMe && name.isBlank() && guid.isNotBlank()) {
+                            val resolved = runCatching {
+                                withTimeoutOrNull(4_000L) {
+                                    resolveClassmateIdentity(
+                                        bearerToken = bearerToken,
+                                        dynamicProfileId = dynamicProfileId,
+                                        guid = guid,
+                                        classmatesByPid = classmatesByPid,
+                                        classmatesByGamif = classmatesGamifMap
+                                    )
+                                }
+                            }.getOrNull()
+                            if (resolved != null) {
+                                if (resolved.displayName.isNotBlank()) name = resolved.displayName
+                                if (resolved.gamificationId.isNotBlank()) gamifId = resolved.gamificationId
+                                if (resolved.profileId > 0L) pid = resolved.profileId
+                            }
+                        }
+                        fallbackItem.copy(
+                            displayName = name.ifBlank { "Ученик #${idx + 1}" },
+                            gamificationId = gamifId,
+                            profileId = pid
+                        )
+                    }.getOrElse { fallbackItem }
+                }
+            }.awaitAll()
+        }
+
+        val reconciled = sortServerRankItems(resolvedItems, effectiveGuid)
+        if (reconciled.isEmpty()) return@withContext emptyList()
+
+        // Persist fetched archive snapshot(s) to ClassmateRatingDeltaStore for instant offline replay
+        runCatching {
+            val nowMs = System.currentTimeMillis()
+            ClassmateRatingDeltaStore.recordSnapshot(
+                context = appCtx,
+                period = effectivePeriod,
+                subjectKey = subjectKey,
+                ranks = reconciled,
+                dateIso = cleanDate,
+                nowMs = nowMs
+            )
+            if (effectivePeriod != RatingDeltaPeriod.YEAR) {
+                ClassmateRatingDeltaStore.recordSnapshot(
+                    context = appCtx,
+                    period = RatingDeltaPeriod.YEAR,
+                    subjectKey = subjectKey,
+                    ranks = reconciled,
+                    dateIso = cleanDate,
+                    nowMs = nowMs
+                )
+            }
+            if (effectivePeriod != RatingDeltaPeriod.MONTH) {
+                val monthRanks = reconciled.filter {
+                    (it.averageMark30.isFinite() && it.averageMark30 > 0.0) || it.rankPlace30 > 0
+                }
+                if (monthRanks.isNotEmpty()) {
+                    ClassmateRatingDeltaStore.recordSnapshot(
+                        context = appCtx,
+                        period = RatingDeltaPeriod.MONTH,
+                        subjectKey = subjectKey,
+                        ranks = monthRanks,
+                        dateIso = cleanDate,
+                        nowMs = nowMs
+                    )
+                }
+            }
+        }
+
+        if (effectivePeriod == RatingDeltaPeriod.MONTH) {
+            reconciled
+                .filter { (it.averageMark30.isFinite() && it.averageMark30 > 0.0) || it.rankPlace30 > 0 }
+                .map { item ->
+                    item.copy(
+                        rankPlace = item.rankPlace30,
+                        averageMark = item.averageMark30.takeIf { it.isFinite() } ?: 0.0,
+                        rankStatus = item.rankStatus30
+                    )
+                }
+                .sortedWith(
+                    compareBy<AcademicClassRankItem> {
+                        if (it.rankPlace > 0) it.rankPlace else Int.MAX_VALUE
+                    }.thenByDescending { it.averageMark }
+                )
+        } else {
+            reconciled
+        }
+    }
+
     suspend fun fetchAllSubjectsClassRanksSnapshot(): Map<Long, List<AcademicClassRankItem>> = withContext(Dispatchers.IO) {
         if (RegionRegistry.currentRegion.isGosuslugiProvider || RegionRegistry.currentRegion.isCollege) {
             return@withContext emptyMap()
@@ -7284,7 +7553,7 @@ class MeshRepository(val sessionManager: SessionManager) {
         effectiveClassUnitId: Long,
         dynamicProfileId: Long,
         dateIso: String,
-        subjectId: Long
+        subjectId: Long?
     ): List<AcademicClassRankItem> = coroutineScope {
         val resp = runCatching {
             MeshNetworkClient.ratingApi.getClassRank(
@@ -7375,25 +7644,36 @@ class MeshRepository(val sessionManager: SessionManager) {
         }
     }
 
-    private fun countAverageDeltasBetween(
+    private fun collectChangedStudentKeys(
         before: List<AcademicClassRankItem>,
         after: List<AcademicClassRankItem>
-    ): Int {
-        if (before.isEmpty() || after.isEmpty()) return 0
+    ): Set<String> {
+        if (before.isEmpty() || after.isEmpty()) return emptySet()
         fun keyOf(item: AcademicClassRankItem): String = when {
             item.personId.isNotBlank() -> item.personId.trim().lowercase(Locale.ROOT)
             item.profileId > 0L -> "p:${item.profileId}"
             else -> "n:${item.displayName.trim().lowercase(Locale.ROOT)}"
         }
         val beforeMap = before.associateBy { keyOf(it) }
-        return after.count { a ->
-            val b = beforeMap[keyOf(a)]
+        val changed = LinkedHashSet<String>()
+        for (a in after) {
+            val k = keyOf(a)
+            val b = beforeMap[k]
             val bAvg = b?.averageMark ?: 0.0
             val aAvg = a.averageMark
-            (bAvg > 0.0 && kotlin.math.abs(aAvg - bAvg) >= 0.005) ||
+            if ((bAvg > 0.0 && kotlin.math.abs(aAvg - bAvg) >= 0.005) ||
                 (bAvg <= 0.0 && aAvg in 1.99..5.01)
+            ) {
+                changed.add(k)
+            }
         }
+        return changed
     }
+
+    private fun countAverageDeltasBetween(
+        before: List<AcademicClassRankItem>,
+        after: List<AcademicClassRankItem>
+    ): Int = collectChangedStudentKeys(before, after).size
 
     suspend fun fetchClassWorkMarksInference(
         subjectId: Long,
@@ -7444,8 +7724,13 @@ class MeshRepository(val sessionManager: SessionManager) {
             )
         }
 
+        val appCtx = sessionManager.appContext
+        val preStoredSnapshots = runCatching {
+            ClassmateRatingDeltaStore.listAllSnapshots(appCtx)
+        }.getOrDefault(emptyList())
+
         val histKey = histogram.entries.sortedBy { it.key }.joinToString(",") { "${it.key}:${it.value}" }
-        val cacheKey = "${subjectId}_${dateBeforeStr}_${effectiveWeight}_${myMark}_$histKey"
+        val cacheKey = "v52_${subjectId}_${dateBeforeStr}_${effectiveWeight}_${myMark}_${histKey}_s${preStoredSnapshots.size}"
         _cachedWorkInferenceMap[cacheKey]?.let { return@withContext it }
 
         if (RegionRegistry.currentRegion.isGosuslugiProvider || RegionRegistry.currentRegion.isCollege) {
@@ -7487,7 +7772,47 @@ class MeshRepository(val sessionManager: SessionManager) {
             )
         }
 
-        val (ranksD, ranksDPlus1) = coroutineScope {
+        val subjectKey = ClassmateRatingDeltaStore.subjectKeyFor(subjectId)
+        val storedOverallYearDates = preStoredSnapshots
+            .asSequence()
+            .filter { it.period == RatingDeltaPeriod.YEAR && it.subjectKey == ClassmateRatingDeltaStore.SUBJECT_KEY_ALL }
+            .map { it.dateIso }
+            .toSet()
+        val storedOverallMonthDates = preStoredSnapshots
+            .asSequence()
+            .filter { it.period == RatingDeltaPeriod.MONTH && it.subjectKey == ClassmateRatingDeltaStore.SUBJECT_KEY_ALL }
+            .map { it.dateIso }
+            .toSet()
+        fun hasOverallCached(dateIso: String): Boolean =
+            dateIso in storedOverallYearDates && dateIso in storedOverallMonthDates
+
+        val snapshotsToPersist = mutableListOf<ClassmateRatingSnapshot>()
+        val nowMs = System.currentTimeMillis()
+        fun queueSnapshots(dateIso: String, sKey: String, ranks: List<AcademicClassRankItem>) {
+            if (ranks.isEmpty()) return
+            ClassmateRatingDeltaStore.buildSnapshotFromRanks(
+                period = RatingDeltaPeriod.YEAR,
+                subjectKey = sKey,
+                ranks = ranks,
+                dateIso = dateIso,
+                nowMs = nowMs
+            )?.let { snapshotsToPersist.add(it) }
+            val monthRanks = ranks.filter { it.averageMark30 > 0.0 }
+            if (monthRanks.isNotEmpty()) {
+                ClassmateRatingDeltaStore.buildSnapshotFromRanks(
+                    period = RatingDeltaPeriod.MONTH,
+                    subjectKey = sKey,
+                    ranks = monthRanks,
+                    dateIso = dateIso,
+                    nowMs = nowMs
+                )?.let { snapshotsToPersist.add(it) }
+            }
+        }
+
+        val overallFetchedByDate = LinkedHashMap<String, List<AcademicClassRankItem>>()
+
+        // Parallel fetch: Subject YEAR/MONTH on D & D+1 + missing Overall YEAR/MONTH on D & D+1
+        val (ranksD, ranksDPlus1, ovD, ovDPlus1) = coroutineScope {
             val dDef = async {
                 fetchExactSubjectClassRankForDate(
                     bearerToken, effectiveGuid, effectiveClassUnitId, dynamicProfileId, dateBeforeStr, subjectId
@@ -7498,7 +7823,36 @@ class MeshRepository(val sessionManager: SessionManager) {
                     bearerToken, effectiveGuid, effectiveClassUnitId, dynamicProfileId, dateAfterStr, subjectId
                 )
             }
-            dDef.await() to d1Def.await()
+            val ovDDef = async {
+                if (!hasOverallCached(dateBeforeStr)) {
+                    fetchExactSubjectClassRankForDate(
+                        bearerToken, effectiveGuid, effectiveClassUnitId, dynamicProfileId, dateBeforeStr, null
+                    )
+                } else {
+                    emptyList()
+                }
+            }
+            val ovD1Def = async {
+                if (!hasOverallCached(dateAfterStr)) {
+                    fetchExactSubjectClassRankForDate(
+                        bearerToken, effectiveGuid, effectiveClassUnitId, dynamicProfileId, dateAfterStr, null
+                    )
+                } else {
+                    emptyList()
+                }
+            }
+            listOf(dDef.await(), d1Def.await(), ovDDef.await(), ovD1Def.await())
+        }
+
+        queueSnapshots(dateBeforeStr, subjectKey, ranksD)
+        queueSnapshots(dateAfterStr, subjectKey, ranksDPlus1)
+        if (ovD.isNotEmpty()) {
+            overallFetchedByDate[dateBeforeStr] = ovD
+            queueSnapshots(dateBeforeStr, ClassmateRatingDeltaStore.SUBJECT_KEY_ALL, ovD)
+        }
+        if (ovDPlus1.isNotEmpty()) {
+            overallFetchedByDate[dateAfterStr] = ovDPlus1
+            queueSnapshots(dateAfterStr, ClassmateRatingDeltaStore.SUBJECT_KEY_ALL, ovDPlus1)
         }
 
         var chosenBefore = ranksD
@@ -7509,9 +7863,28 @@ class MeshRepository(val sessionManager: SessionManager) {
         if (countAverageDeltasBetween(ranksD, ranksDPlus1) == 0) {
             // Try D-1 -> D (backdated work or same-day rating refresh)
             val prevDateStr = workLocalDate.minusDays(1).toString()
-            val ranksDMinus1 = fetchExactSubjectClassRankForDate(
-                bearerToken, effectiveGuid, effectiveClassUnitId, dynamicProfileId, prevDateStr, subjectId
-            )
+            val (ranksDMinus1, ovDMinus1) = coroutineScope {
+                val sDef = async {
+                    fetchExactSubjectClassRankForDate(
+                        bearerToken, effectiveGuid, effectiveClassUnitId, dynamicProfileId, prevDateStr, subjectId
+                    )
+                }
+                val oDef = async {
+                    if (!hasOverallCached(prevDateStr)) {
+                        fetchExactSubjectClassRankForDate(
+                            bearerToken, effectiveGuid, effectiveClassUnitId, dynamicProfileId, prevDateStr, null
+                        )
+                    } else {
+                        emptyList()
+                    }
+                }
+                sDef.await() to oDef.await()
+            }
+            queueSnapshots(prevDateStr, subjectKey, ranksDMinus1)
+            if (ovDMinus1.isNotEmpty()) {
+                overallFetchedByDate[prevDateStr] = ovDMinus1
+                queueSnapshots(prevDateStr, ClassmateRatingDeltaStore.SUBJECT_KEY_ALL, ovDMinus1)
+            }
             if (ranksDMinus1.isNotEmpty() && ranksD.isNotEmpty() &&
                 countAverageDeltasBetween(ranksDMinus1, ranksD) > 0
             ) {
@@ -7524,9 +7897,28 @@ class MeshRepository(val sessionManager: SessionManager) {
                 val plus2Local = workLocalDate.plusDays(2)
                 if (!plus2Local.isAfter(today)) {
                     val plus2Str = plus2Local.toString()
-                    val ranksDPlus2 = fetchExactSubjectClassRankForDate(
-                        bearerToken, effectiveGuid, effectiveClassUnitId, dynamicProfileId, plus2Str, subjectId
-                    )
+                    val (ranksDPlus2, ovDPlus2) = coroutineScope {
+                        val sDef = async {
+                            fetchExactSubjectClassRankForDate(
+                                bearerToken, effectiveGuid, effectiveClassUnitId, dynamicProfileId, plus2Str, subjectId
+                            )
+                        }
+                        val oDef = async {
+                            if (!hasOverallCached(plus2Str)) {
+                                fetchExactSubjectClassRankForDate(
+                                    bearerToken, effectiveGuid, effectiveClassUnitId, dynamicProfileId, plus2Str, null
+                                )
+                            } else {
+                                emptyList()
+                            }
+                        }
+                        sDef.await() to oDef.await()
+                    }
+                    queueSnapshots(plus2Str, subjectKey, ranksDPlus2)
+                    if (ovDPlus2.isNotEmpty()) {
+                        overallFetchedByDate[plus2Str] = ovDPlus2
+                        queueSnapshots(plus2Str, ClassmateRatingDeltaStore.SUBJECT_KEY_ALL, ovDPlus2)
+                    }
                     if (ranksD.isNotEmpty() && ranksDPlus2.isNotEmpty() &&
                         countAverageDeltasBetween(ranksD, ranksDPlus2) > 0
                     ) {
@@ -7539,6 +7931,79 @@ class MeshRepository(val sessionManager: SessionManager) {
             }
         }
 
+        // Staggered multi-day grading window: if < 70% of histogram moved on primary transition,
+        // also inspect D+1->D+2 (and D+2->D+3 if <= today) to capture students graded 1-2 days later!
+        val staggeredWindows = mutableListOf<StaggeredTransitionWindow>()
+        val totalHistogramCount = histogram.values.sum()
+        val seenChangedKeys = collectChangedStudentKeys(chosenBefore, chosenAfter).toMutableSet()
+        if (totalHistogramCount > 0 && seenChangedKeys.isNotEmpty() &&
+            seenChangedKeys.size < totalHistogramCount * 0.7
+        ) {
+            val chosenAfterLocal = runCatching { java.time.LocalDate.parse(chosenDateAfter) }.getOrNull()
+            if (chosenAfterLocal != null) {
+                var prevDateStr = chosenDateAfter
+                var prevRanks = chosenAfter
+                for (extraDay in 1..2) {
+                    if (seenChangedKeys.size >= totalHistogramCount * 0.7) break
+                    val nextLocal = chosenAfterLocal.plusDays(extraDay.toLong())
+                    if (nextLocal.isAfter(today) || prevRanks.isEmpty()) break
+                    val nextDateStr = nextLocal.toString()
+                    val (nextSubjRanks, nextOvRanks) = coroutineScope {
+                        val sDef = async {
+                            fetchExactSubjectClassRankForDate(
+                                bearerToken, effectiveGuid, effectiveClassUnitId, dynamicProfileId, nextDateStr, subjectId
+                            )
+                        }
+                        val oDef = async {
+                            if (!hasOverallCached(nextDateStr) && !overallFetchedByDate.containsKey(nextDateStr)) {
+                                fetchExactSubjectClassRankForDate(
+                                    bearerToken, effectiveGuid, effectiveClassUnitId, dynamicProfileId, nextDateStr, null
+                                )
+                            } else {
+                                emptyList()
+                            }
+                        }
+                        sDef.await() to oDef.await()
+                    }
+                    queueSnapshots(nextDateStr, subjectKey, nextSubjRanks)
+                    if (nextOvRanks.isNotEmpty()) {
+                        overallFetchedByDate[nextDateStr] = nextOvRanks
+                        queueSnapshots(nextDateStr, ClassmateRatingDeltaStore.SUBJECT_KEY_ALL, nextOvRanks)
+                    }
+                    if (nextSubjRanks.isNotEmpty()) {
+                        val newChanged = collectChangedStudentKeys(prevRanks, nextSubjRanks)
+                        if (newChanged.isNotEmpty()) {
+                            staggeredWindows.add(
+                                StaggeredTransitionWindow(
+                                    dateBefore = prevDateStr,
+                                    dateAfter = nextDateStr,
+                                    ranksBefore = prevRanks,
+                                    ranksAfter = nextSubjRanks
+                                )
+                            )
+                            seenChangedKeys.addAll(newChanged)
+                        }
+                        prevDateStr = nextDateStr
+                        prevRanks = nextSubjRanks
+                    }
+                }
+            }
+        }
+
+        if (snapshotsToPersist.isNotEmpty()) {
+            runCatching {
+                ClassmateRatingDeltaStore.recordSnapshotsBatch(appCtx, snapshotsToPersist)
+            }
+        }
+
+        val allStoredSnapshots = runCatching {
+            ClassmateRatingDeltaStore.listAllSnapshots(appCtx)
+        }.getOrElse { preStoredSnapshots + snapshotsToPersist }
+
+        val userSummaries = _subjectSummaries.value.ifEmpty {
+            sessionManager.cachedSubjectSummaries.orEmpty()
+        }
+
         val result = ClassWorkMarksInferer.inferClassMarksForWork(
             workDate = cleanWorkDate,
             todayIso = todayIso,
@@ -7548,7 +8013,13 @@ class MeshRepository(val sessionManager: SessionManager) {
             ranksAfter = chosenAfter,
             dateBefore = chosenDateBefore,
             dateAfter = chosenDateAfter,
-            myMark = myMark
+            myMark = myMark,
+            subjectId = subjectId,
+            allSnapshots = allStoredSnapshots,
+            subjectSummaries = userSummaries,
+            overallRanksBefore = overallFetchedByDate[chosenDateBefore].orEmpty(),
+            overallRanksAfter = overallFetchedByDate[chosenDateAfter].orEmpty(),
+            staggeredWindows = staggeredWindows
         )
 
         if (result.status == ClassWorkInferenceStatus.READY) {

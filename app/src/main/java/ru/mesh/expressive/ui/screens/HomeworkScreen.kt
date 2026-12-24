@@ -17,8 +17,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -42,9 +40,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.FactCheck
+import androidx.compose.material.icons.automirrored.rounded.StickyNote2
 import androidx.compose.material.icons.automirrored.rounded.Undo
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoAwesomeMotion
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircleOutline
@@ -54,20 +52,13 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DateRange
 import androidx.compose.material.icons.rounded.EditNote
-import androidx.compose.material.icons.rounded.FactCheck
-import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Inbox
-import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.Link
-import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.PendingActions
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Spa
-import androidx.compose.material.icons.rounded.StickyNote2
-import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Style
-import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Today
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -81,7 +72,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
@@ -112,6 +102,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import ru.mesh.expressive.data.local.CdzAnswersBankStore
 import ru.mesh.expressive.data.local.SessionManager
 import ru.mesh.expressive.data.local.SubjectCustomizationStore
 import ru.mesh.expressive.data.model.HomeworkAttachmentItem
@@ -127,6 +118,7 @@ import ru.mesh.expressive.feature.cdz.CdzMagicAutoSettings
 import ru.mesh.expressive.feature.cdz.CdzMagicSettingsPanel
 import ru.mesh.expressive.service.CdzBackgroundSolveService
 import ru.mesh.expressive.service.CdzSolvedStatsStore
+import ru.mesh.expressive.ui.components.CdzAnswersBankSheet
 import ru.mesh.expressive.ui.components.CdzBgCollageJsonDialog
 import ru.mesh.expressive.ui.components.CdzSolvedStatsBottomSheet
 import ru.mesh.expressive.ui.components.EveningStudyPlannerSheet
@@ -145,7 +137,6 @@ import ru.mesh.expressive.ui.components.matchesNextSchoolDay
 import ru.mesh.expressive.ui.components.matchesToday
 import ru.mesh.expressive.ui.components.searchHighlight
 import ru.mesh.expressive.ui.theme.ExpressiveCardShape
-import ru.mesh.expressive.ui.theme.ExpressiveHeroShape
 import ru.mesh.expressive.ui.theme.MeshExpressiveTheme
 import ru.mesh.expressive.ui.theme.PillShape
 import ru.mesh.expressive.ui.theme.ScoreBlue
@@ -275,8 +266,8 @@ fun HomeworkScreen(viewModel: MeshMainViewModel) {
     )
 }
 
+@Suppress("UNUSED_PARAMETER")
 @OptIn(
-    ExperimentalLayoutApi::class,
     ExperimentalMaterial3Api::class,
     androidx.compose.foundation.ExperimentalFoundationApi::class
 )
@@ -316,17 +307,20 @@ fun HomeworkContent(
     var showDirectCdzDialog by remember { mutableStateOf(false) }
     var showCdzArchiveSheet by remember { mutableStateOf(false) }
     var showCdzStatsSheet by remember { mutableStateOf(false) }
+    var showCdzBankSheet by remember { mutableStateOf(false) }
     var showTtsSheet by remember { mutableStateOf(false) }
     var showFormulasSheet by remember { mutableStateOf(false) }
     var flashcardsLaunchTarget by remember { mutableStateOf<FlashcardsLaunchTarget?>(null) }
     var magicSettings by remember { mutableStateOf(CdzAccuracyErrorInjector.load(context)) }
     val studyNotesMap by ru.mesh.expressive.util.StudyNotesStore.state.collectAsState()
     val cdzSolvedRecords by CdzSolvedStatsStore.recordsFlow.collectAsState()
+    val cdzBankEntries by CdzAnswersBankStore.entries.collectAsState()
     val subjectCustomization by SubjectCustomizationStore.state.collectAsState()
     var showSubjectsSheet by remember { mutableStateOf(false) }
     LaunchedEffect(context) {
         ru.mesh.expressive.util.StudyNotesStore.ensureLoaded(context)
         CdzSolvedStatsStore.loadAll(context)
+        CdzAnswersBankStore.ensureLoaded(context)
         SubjectCustomizationStore.ensureLoaded(context)
     }
     val visibleHomeworkList = remember(homeworkList, subjectCustomization) {
@@ -370,20 +364,31 @@ fun HomeworkContent(
             .filter { it.isPendingCdz() }
             .mapNotNull { hw ->
                 val url = hw.extractMeshCdzUrlForBackground() ?: return@mapNotNull null
+                val pendingMat = hw.testMaterials.firstOrNull { !it.isDone && isMeshNativeCdzUrl(it.url) }
+                    ?: hw.testMaterials.firstOrNull { isMeshNativeCdzUrl(it.url) }
+                    ?: hw.testMaterials.firstOrNull { !it.isDone }
+                    ?: hw.testMaterials.firstOrNull()
                 val title = buildString {
                     append(hw.subject.ifBlank { "ЦДЗ" })
-                    val matTitle = hw.testMaterials.firstOrNull { !it.isDone }?.title
-                        ?: hw.testMaterials.firstOrNull()?.title
+                    val matTitle = pendingMat?.title
                     if (!matTitle.isNullOrBlank()) {
                         append(" — ")
                         append(matTitle)
                     }
                 }
+                val resolvedEntryId = pendingMat?.homeworkEntryId
+                    ?: hw.homeworkEntryId
+                    ?: hw.homeworkEntryStudentId
+                    ?: hw.id.toLongOrNull()
+                val resolvedMaterialUuid = pendingMat?.materialUuid
+                    ?: hw.materialRefs?.firstOrNull()?.uuid
                 CdzBackgroundSolveService.BgCdzWorkItem(
                     title = title,
                     url = url,
                     isGiftQuest = false,
                     subject = hw.subject.trim(),
+                    materialUuid = resolvedMaterialUuid,
+                    homeworkEntryId = resolvedEntryId,
                 )
             }
             .distinctBy { it.url }
@@ -411,12 +416,6 @@ fun HomeworkContent(
 
     val tomorrowHomeworkList = remember(visibleHomeworkList, nextSchoolDayInfo) {
         visibleHomeworkList.filter { it.matchesNextSchoolDay(nextSchoolDayInfo) }
-    }
-    val todayPendingCount = remember(visibleHomeworkList) {
-        visibleHomeworkList.count { !it.isDone && it.matchesToday() }
-    }
-    val tomorrowPendingCount = remember(tomorrowHomeworkList) {
-        tomorrowHomeworkList.count { !it.isDone }
     }
     val cdzPendingCount = remember(visibleHomeworkList) {
         visibleHomeworkList.count { it.isPendingCdz() }
@@ -589,12 +588,13 @@ fun HomeworkContent(
     val listState = rememberLazyListState()
     var highlightedHomeworkId by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(pendingHomeworkScrollId, entries, filter) {
+    LaunchedEffect(pendingHomeworkScrollId, entries, filter, subjectCustomization.hiddenSubjects.size) {
         val targetId = pendingHomeworkScrollId ?: return@LaunchedEffect
         val entryIdx = entries.indexOfFirst { it is HomeworkListEntry.Item && it.homework.id == targetId }
         if (entryIdx >= 0) {
             highlightedHomeworkId = targetId
-            listState.animateScrollToItem(2 + entryIdx)
+            val headerOffset = if (subjectCustomization.hiddenSubjects.isNotEmpty()) 3 else 2
+            listState.animateScrollToItem(headerOffset + entryIdx)
             onClearPendingScroll()
         } else if (filter != "Все") {
             filter = "Все"
@@ -613,8 +613,6 @@ fun HomeworkContent(
     val pendingVisualDone = remember { mutableStateMapOf<String, Boolean>() }
     val toggleScope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
-    val focusState by FocusTimerManager.state.collectAsState()
-    val promotionDiag by FocusTimerManager.lastPromotionDiagnostics.collectAsState()
     var showEveningPlanner by remember { mutableStateOf(false) }
     var pendingFocusRequest by remember { mutableStateOf<Triple<String, String, Int>?>(null) }
 
@@ -690,6 +688,47 @@ fun HomeworkContent(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        Box {
+                            Surface(
+                                onClick = { showCdzBankSheet = true },
+                                shape = PillShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh
+                            ) {
+                                Box(
+                                    modifier = Modifier.size(36.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.MenuBook,
+                                        contentDescription = "Банк ответов ЦДЗ",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                            if (cdzBankEntries.isNotEmpty()) {
+                                Surface(
+                                    shape = PillShape,
+                                    color = MaterialTheme.colorScheme.secondary,
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .offset(x = 3.dp, y = (-3).dp)
+                                ) {
+                                    Text(
+                                        text = if (cdzBankEntries.size > 99) "99+" else cdzBankEntries.size.toString(),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFeatureSettings = "tnum"
+                                        ),
+                                        fontSize = 10.sp,
+                                        lineHeight = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSecondary,
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
+                        }
                         Box {
                             Surface(
                                 onClick = { showCdzStatsSheet = true },
@@ -784,7 +823,7 @@ fun HomeworkContent(
                                 "Все" -> Icons.Rounded.Checklist
                                 "Прошлые" -> Icons.Rounded.History
                                 "Активные" -> Icons.Rounded.PendingActions
-                                else -> Icons.Rounded.FactCheck
+                                else -> Icons.AutoMirrored.Rounded.FactCheck
                             }
                         },
                         showCheckmark = true,
@@ -942,10 +981,14 @@ fun HomeworkContent(
                             val highlightRadius = if (entry.groupSize == 1 || entry.indexInGroup == 0 || entry.indexInGroup == entry.groupSize - 1) 20.dp else 6.dp
                             val bottomSpacer = if (entry.indexInGroup == entry.groupSize - 1) 4.dp else 0.dp
                             val hw = entry.homework
-                            val visualHw = pendingVisualDone[hw.id]?.let { hw.copy(isDone = it) } ?: hw
+                            val visualHw = if (hw.id.isNotBlank()) {
+                                pendingVisualDone[hw.id]?.let { hw.copy(isDone = it) } ?: hw
+                            } else {
+                                hw
+                            }
                             val shouldDelayListMove = filter == "На завтра" || filter == "Активные" || hideCompletedHomework
                             val triggerHomeworkToggle: () -> Unit = {
-                                if (!shouldDelayListMove) {
+                                if (!shouldDelayListMove || hw.id.isBlank()) {
                                     onToggleHomework(hw.id)
                                 } else if (hw.id !in pendingVisualDone) {
                                     pendingVisualDone[hw.id] = !hw.isDone
@@ -1118,7 +1161,7 @@ fun HomeworkContent(
                                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                                                     ) {
                                                         Icon(
-                                                            imageVector = Icons.Rounded.StickyNote2,
+                                                            imageVector = Icons.AutoMirrored.Rounded.StickyNote2,
                                                             contentDescription = null,
                                                             tint = MaterialTheme.colorScheme.onPrimaryContainer,
                                                             modifier = Modifier.size(13.dp)
@@ -1200,7 +1243,7 @@ fun HomeworkContent(
                                                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                                                     ) {
                                                         Icon(
-                                                            imageVector = if (hwNoteText.isNotBlank()) Icons.Rounded.StickyNote2 else Icons.Rounded.EditNote,
+                                                            imageVector = if (hwNoteText.isNotBlank()) Icons.AutoMirrored.Rounded.StickyNote2 else Icons.Rounded.EditNote,
                                                             contentDescription = null,
                                                             tint = if (hwNoteText.isNotBlank()) {
                                                                 MaterialTheme.colorScheme.onPrimaryContainer
@@ -1235,8 +1278,8 @@ fun HomeworkContent(
             // 4. Авторешение ЦДЗ на дату / промежуток (внизу экрана, не мешает списку ДЗ)
             item(key = "homework_bottom_cdz_auto") {
                 var selectedRangeDays by remember { mutableStateOf(7) }
-                val rangePendingItems = remember(homeworkList, todayIso, selectedRangeDays) {
-                    filterNextDaysPendingHomeworks(homeworkList, todayIso, daysAhead = selectedRangeDays)
+                val rangePendingItems = remember(visibleHomeworkList, todayIso, selectedRangeDays) {
+                    filterNextDaysPendingHomeworks(visibleHomeworkList, todayIso, daysAhead = selectedRangeDays)
                         .filter { it.isPendingCdz() }
                 }
                 val cdzCardHighlightBrush = Brush.linearGradient(
@@ -1404,8 +1447,8 @@ fun HomeworkContent(
     }
 
     if (showEveningPlanner) {
-        val studyQueue = remember(homeworkList, nextSchoolDayInfo) {
-            FocusTimerManager.buildEveningStudyQueue(homeworkList, nextSchoolDayInfo.targetIso)
+        val studyQueue = remember(visibleHomeworkList, nextSchoolDayInfo) {
+            FocusTimerManager.buildEveningStudyQueue(visibleHomeworkList, nextSchoolDayInfo.targetIso)
         }
         EveningStudyPlannerSheet(
             queue = studyQueue,
@@ -1447,6 +1490,7 @@ fun HomeworkContent(
         CdzBgCollageJsonDialog(
             itemsCount = itemsForBg.size,
             isGiftsPack = false,
+            itemTitles = itemsForBg.map { it.title },
             onStartExportCollages = {
                 CdzBackgroundSolveService.startExportCollagesForItems(
                     context = context,
@@ -1512,7 +1556,7 @@ fun HomeworkContent(
             onDismissRequest = { editingNoteHomework = null },
             icon = {
                 Icon(
-                    imageVector = Icons.Rounded.StickyNote2,
+                    imageVector = Icons.AutoMirrored.Rounded.StickyNote2,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary
                 )
@@ -1622,6 +1666,12 @@ fun HomeworkContent(
                 onOpenTestExecution(url, title)
             },
             onDismiss = { showCdzStatsSheet = false }
+        )
+    }
+
+    if (showCdzBankSheet) {
+        CdzAnswersBankSheet(
+            onDismiss = { showCdzBankSheet = false }
         )
     }
 

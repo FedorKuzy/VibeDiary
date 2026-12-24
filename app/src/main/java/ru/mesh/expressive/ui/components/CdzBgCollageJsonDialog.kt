@@ -105,6 +105,7 @@ fun CdzBgCollageJsonDialog(
     itemsCount: Int,
     isGiftsPack: Boolean,
     isPreparingItems: Boolean = false,
+    itemTitles: List<String> = emptyList(),
     onStartExportCollages: () -> Unit,
     onSubmitAnswers: (rawAnswersText: String) -> Unit,
     onDismiss: () -> Unit,
@@ -139,6 +140,12 @@ fun CdzBgCollageJsonDialog(
     val detectedAiBatchSeconds = remember(answersDraft, effectiveItemsCount) {
         if (answersDraft.isBlank()) emptyMap()
         else CdzHumanTimingHelper.parseBatchHumanSeconds(answersDraft, effectiveItemsCount)
+    }
+
+    LaunchedEffect(savedHumanMode, isGiftsPack) {
+        if (!isGiftsPack && !userManuallyToggledMode && detectedAiBatchSeconds.isEmpty()) {
+            humanModeEnabled = savedHumanMode
+        }
     }
 
     LaunchedEffect(detectedAiBatchSeconds, isGiftsPack) {
@@ -182,6 +189,7 @@ fun CdzBgCollageJsonDialog(
                 .onSuccess { (fileName, text) ->
                     answersDraft = text
                     loadedFileName = fileName
+                    userManuallyToggledMode = false
                     Toast.makeText(
                         context,
                         "Загружен файл «$fileName» — можно сдавать ответы",
@@ -440,6 +448,7 @@ fun CdzBgCollageJsonDialog(
                                     if (!clipText.isNullOrBlank()) {
                                         answersDraft = clipText
                                         loadedFileName = null
+                                        userManuallyToggledMode = false
                                         Toast.makeText(context, "JSON вставлен из буфера", Toast.LENGTH_SHORT).show()
                                     } else {
                                         Toast.makeText(context, "Буфер обмена пуст", Toast.LENGTH_SHORT).show()
@@ -676,8 +685,8 @@ fun CdzBgCollageJsonDialog(
                                         gradeNumber = studentGrade,
                                     )
                                     val entries = (0 until effectiveItemsCount).map { idx ->
-                                        val titleForIdx = exportedItems.getOrNull(idx)?.title
-                                            ?.takeIf { it.isNotBlank() }
+                                        val titleForIdx = itemTitles.getOrNull(idx)?.takeIf { it.isNotBlank() }
+                                            ?: exportedItems.getOrNull(idx)?.title?.takeIf { it.isNotBlank() }
                                             ?: "Тест #${idx + 1}"
                                         val aiSec = detectedAiBatchSeconds[idx]
                                             ?: CdzHumanTimingHelper.parseSingleHumanSeconds(sections.getOrElse(idx) { "" })

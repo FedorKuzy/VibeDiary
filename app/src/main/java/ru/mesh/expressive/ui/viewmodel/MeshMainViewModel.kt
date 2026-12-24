@@ -776,12 +776,13 @@ class MeshMainViewModel(
     val activeGpa: StateFlow<Double> = combine(
         subjectSummaries,
         studentProfile,
-        _showWeightedGpa
-    ) { subjects, profile, weighted ->
-        val avgs = subjects.map { it.getCurrentPeriodAverage(weighted) }.filter { it > 0.0 }
+        _showWeightedGpa,
+        _studyPeriodMode
+    ) { subjects, profile, weighted, periodMode ->
+        val avgs = subjects.map { it.getCurrentPeriodAverage(weighted, periodMode = periodMode) }.filter { it.isFinite() && it > 0.0 }
         if (avgs.isNotEmpty()) {
             avgs.average()
-        } else if (profile.gpa > 0.0) {
+        } else if (profile.gpa.isFinite() && profile.gpa > 0.0) {
             profile.gpa
         } else {
             0.0
@@ -801,10 +802,88 @@ class MeshMainViewModel(
     private val _isSubjectRankLoading = MutableStateFlow(false)
     val isSubjectRankLoading: StateFlow<Boolean> = _isSubjectRankLoading.asStateFlow()
 
+    private val _selectedRatingArchiveDate = MutableStateFlow<String?>(null)
+    val selectedRatingArchiveDate: StateFlow<String?> = _selectedRatingArchiveDate.asStateFlow()
+
+    private val _archiveRatingRanks = MutableStateFlow<List<AcademicClassRankItem>>(emptyList())
+    val archiveRatingRanks: StateFlow<List<AcademicClassRankItem>> = _archiveRatingRanks.asStateFlow()
+
+    private val _isArchiveRatingLoading = MutableStateFlow(false)
+    val isArchiveRatingLoading: StateFlow<Boolean> = _isArchiveRatingLoading.asStateFlow()
+
+    private val _archiveRatingError = MutableStateFlow<String?>(null)
+    val archiveRatingError: StateFlow<String?> = _archiveRatingError.asStateFlow()
+
+    private var archiveRatingLoadJob: kotlinx.coroutines.Job? = null
+
+    private fun deltaPeriodForMode(mode: RatingPeriodMode): RatingDeltaPeriod = when (mode) {
+        RatingPeriodMode.YEAR -> RatingDeltaPeriod.YEAR
+        RatingPeriodMode.SEMESTER -> RatingDeltaPeriod.SEMESTER
+        RatingPeriodMode.MONTH -> RatingDeltaPeriod.MONTH
+    }
+
+    fun selectRatingArchiveDate(
+        dateIso: String?,
+        period: RatingDeltaPeriod = if (_selectedRatingSubjectId.value != null) {
+            RatingDeltaPeriod.YEAR
+        } else {
+            deltaPeriodForMode(_ratingPeriodMode.value)
+        },
+        subjectId: Long? = _selectedRatingSubjectId.value
+    ) {
+        val cleanDate = dateIso?.substringBefore("T")?.trim().orEmpty()
+        if (cleanDate.isBlank()) {
+            archiveRatingLoadJob?.cancel()
+            archiveRatingLoadJob = null
+            _selectedRatingArchiveDate.value = null
+            _archiveRatingRanks.value = emptyList()
+            _isArchiveRatingLoading.value = false
+            _archiveRatingError.value = null
+            return
+        }
+
+        val effectivePeriod = if (subjectId != null) RatingDeltaPeriod.YEAR else period
+        _selectedRatingArchiveDate.value = cleanDate
+        _archiveRatingError.value = null
+        archiveRatingLoadJob?.cancel()
+        val job = viewModelScope.launch {
+            _isArchiveRatingLoading.value = true
+            try {
+                val loaded = repository.fetchClassRankForArchiveDate(
+                    dateIso = cleanDate,
+                    period = effectivePeriod,
+                    subjectId = subjectId
+                )
+                _archiveRatingRanks.value = loaded
+                if (loaded.isEmpty()) {
+                    _archiveRatingError.value = "За эту дату в МЭШ нет данных рейтинга"
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _archiveRatingRanks.value = emptyList()
+                _archiveRatingError.value = "Не удалось загрузить архив рейтинга"
+            } finally {
+                if (_selectedRatingArchiveDate.value == cleanDate) {
+                    _isArchiveRatingLoading.value = false
+                }
+            }
+        }
+        archiveRatingLoadJob = job
+    }
+
     fun selectRatingPeriodMode(mode: RatingPeriodMode) {
         _ratingPeriodMode.value = mode
         if (_selectedRatingSubjectId.value == null && mode == RatingPeriodMode.SEMESTER) {
             loadSemesterRanks()
+        }
+        val activeArchive = _selectedRatingArchiveDate.value
+        if (activeArchive != null && _selectedRatingSubjectId.value == null) {
+            selectRatingArchiveDate(
+                dateIso = activeArchive,
+                period = deltaPeriodForMode(mode),
+                subjectId = null
+            )
         }
     }
 
@@ -860,6 +939,14 @@ class MeshMainViewModel(
     fun selectRatingSubject(subjectId: Long?, forceRefresh: Boolean = false) {
         val subjectChanged = _selectedRatingSubjectId.value != subjectId
         _selectedRatingSubjectId.value = subjectId
+        val activeArchive = _selectedRatingArchiveDate.value
+        if (activeArchive != null) {
+            selectRatingArchiveDate(
+                dateIso = activeArchive,
+                period = if (subjectId != null) RatingDeltaPeriod.YEAR else deltaPeriodForMode(_ratingPeriodMode.value),
+                subjectId = subjectId
+            )
+        }
         if (subjectId == null) {
             ratingLoadJob?.cancel()
             _isSubjectRankLoading.value = false
@@ -1195,7 +1282,12 @@ class MeshMainViewModel(
         viewModelScope.launch {
             while (true) {
                 kotlinx.coroutines.delay(2 * 60_000L)
-                if (sessionManager.isLoggedIn) {
+                if (isForegroundActive.get() &&
+                    sessionManager.isLoggedIn &&
+                    sessionManager.authToken != "DEMO_TOKEN" &&
+                    !remoteRefreshMutex.isLocked &&
+                    !ru.mesh.expressive.data.remote.MeshAntiFraudGuard.isRateLimited()
+                ) {
                     repository.refreshMarksOnly()
                 }
             }
@@ -1205,8 +1297,18 @@ class MeshMainViewModel(
             while (true) {
                 val intervalMin = _autoRefreshMinutes.value.coerceAtLeast(5)
                 kotlinx.coroutines.delay(intervalMin * 60_000L)
-                if (sessionManager.isLoggedIn) {
-                    repository.fetchRemoteData(forceRefresh = true)
+                if (isForegroundActive.get() &&
+                    sessionManager.isLoggedIn &&
+                    sessionManager.authToken != "DEMO_TOKEN" &&
+                    !ru.mesh.expressive.data.remote.MeshAntiFraudGuard.isRateLimited() &&
+                    remoteRefreshMutex.tryLock()
+                ) {
+                    try {
+                        repository.fetchRemoteData(forceRefresh = true)
+                    } catch (_: Exception) {
+                    } finally {
+                        remoteRefreshMutex.unlock()
+                    }
                 }
             }
         }
@@ -2587,27 +2689,35 @@ class MeshMainViewModel(
         }
     }
 
+    private val isForegroundActive = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val remoteRefreshMutex = kotlinx.coroutines.sync.Mutex()
+    private val liveRefreshLock = Any()
     private var liveAutoRefreshJob: kotlinx.coroutines.Job? = null
 
     fun setForegroundLiveAutoRefreshActive(active: Boolean) {
-        if (!active) {
-            liveAutoRefreshJob?.cancel()
-            liveAutoRefreshJob = null
-            return
-        }
-        if (liveAutoRefreshJob?.isActive == true) return
-        liveAutoRefreshJob = viewModelScope.launch {
-            while (true) {
-                kotlinx.coroutines.delay(60_000L)
-                if (_isRefreshing.value) continue
-                if (sessionManager.authToken.isNullOrBlank() || sessionManager.authToken == "DEMO_TOKEN") continue
-                if (ru.mesh.expressive.data.remote.MeshAntiFraudGuard.isRateLimited()) continue
-                refreshLiveSilently()
+        isForegroundActive.set(active)
+        synchronized(liveRefreshLock) {
+            if (!active) {
+                liveAutoRefreshJob?.cancel()
+                liveAutoRefreshJob = null
+                return
+            }
+            if (liveAutoRefreshJob?.isActive == true) return
+            liveAutoRefreshJob = viewModelScope.launch {
+                while (isForegroundActive.get()) {
+                    kotlinx.coroutines.delay(60_000L)
+                    if (!isForegroundActive.get()) break
+                    if (_isRefreshing.value || remoteRefreshMutex.isLocked) continue
+                    if (sessionManager.authToken.isNullOrBlank() || sessionManager.authToken == "DEMO_TOKEN") continue
+                    if (ru.mesh.expressive.data.remote.MeshAntiFraudGuard.isRateLimited()) continue
+                    refreshLiveSilently()
+                }
             }
         }
     }
 
     private suspend fun refreshLiveSilently() {
+        if (!remoteRefreshMutex.tryLock()) return
         try {
             if (sessionManager.marksNotifyEnabled) {
                 MeshApplication.appContext?.let { ctx ->
@@ -2655,11 +2765,14 @@ class MeshMainViewModel(
                 }
             }
         } catch (_: Exception) {
+        } finally {
+            remoteRefreshMutex.unlock()
         }
     }
 
     fun refreshData(force: Boolean = true) {
         viewModelScope.launch {
+            if (!remoteRefreshMutex.tryLock()) return@launch
             _isRefreshing.value = true
             var criticalReady = false
             fun finishCritical() {
@@ -2701,6 +2814,7 @@ class MeshMainViewModel(
             } finally {
                 watchdogJob.cancel()
                 finishCritical()
+                remoteRefreshMutex.unlock()
                 MeshApplication.appContext?.let { ctx ->
                     ru.mesh.expressive.ui.widgets.WidgetUpdateManager.triggerAsyncUpdate(ctx)
                 }
@@ -2718,7 +2832,9 @@ class MeshMainViewModel(
             repository.logout()
             sessionManager.clear()
             setCookieSessionLogin(false)
+            tabHistory.clear()
             _currentTab.value = MainTab.AUTH
+            updateCanNavigateBack()
         }
     }
 
@@ -2738,7 +2854,9 @@ class MeshMainViewModel(
         sessionManager.authCookies = null
         sessionManager.mosIdSession = null
         setCookieSessionLogin(false)
+        tabHistory.clear()
         _currentTab.value = MainTab.AUTH
+        updateCanNavigateBack()
     }
 
     fun autoCompleteAllQuests(onCompleted: (AutoCompleteResult) -> Unit) {

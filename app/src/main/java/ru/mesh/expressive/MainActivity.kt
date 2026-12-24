@@ -25,7 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.*
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import ru.mesh.expressive.ui.components.cardBackdropBlur
@@ -606,6 +606,7 @@ fun MeshMainApp(
         enabled = !isDashboardEditMode && (drawerState.isOpen || topMenuState.isVisible || isGiftSendActive || isCalculatorActive || canNavigateBack)
     ) { progressFlow ->
         var startTouchY: Float? = null
+        var committed = false
         isBackCompleting = false
         commitBackAnim.snapTo(0f)
         try {
@@ -628,6 +629,7 @@ fun MeshMainApp(
                 predictiveBackDyPx = 0f
                 coroutineScope.launch { drawerState.close() }
             } else {
+                committed = true
                 isBackCompleting = true
                 frozenPrevTab = previousTab
                 commitBackAnim.snapTo(0f)
@@ -639,37 +641,49 @@ fun MeshMainApp(
                     )
                 )
                 val destTab = frozenPrevTab ?: previousTab
-                when {
-                    isCalculatorActive -> viewModel.closeMarkCalculator()
-                    isGiftSendActive -> viewModel.closeGiftSend()
-                    else -> {
-                        val destIdx = destTab?.let { dockTabs.indexOf(it) } ?: -1
-                        if (destIdx >= 0 && pagerState.currentPage != destIdx) {
-                            pagerState.scrollToPage(destIdx)
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                    when {
+                        isCalculatorActive -> viewModel.closeMarkCalculator()
+                        isGiftSendActive -> viewModel.closeGiftSend()
+                        else -> {
+                            val destIdx = destTab?.let { dockTabs.indexOf(it) } ?: -1
+                            if (destIdx >= 0 && pagerState.currentPage != destIdx) {
+                                runCatching { pagerState.scrollToPage(destIdx) }
+                            }
+                            viewModel.navigateBack()
                         }
-                        viewModel.navigateBack()
                     }
+                    repeat(2) { androidx.compose.runtime.withFrameNanos { } }
+                    isBackCompleting = false
+                    frozenPrevTab = null
+                    predictiveBackAnim.snapTo(0f)
+                    commitBackAnim.snapTo(0f)
+                    predictiveBackDyPx = 0f
                 }
-                repeat(2) { androidx.compose.runtime.withFrameNanos { } }
-                isBackCompleting = false
-                frozenPrevTab = null
-                predictiveBackAnim.snapTo(0f)
-                commitBackAnim.snapTo(0f)
-                predictiveBackDyPx = 0f
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
-            isBackCompleting = false
-            frozenPrevTab = null
-            coroutineScope.launch {
-                commitBackAnim.snapTo(0f)
-                predictiveBackAnim.animateTo(
-                    targetValue = 0f,
-                    animationSpec = spring(
-                        dampingRatio = ru.mesh.expressive.ui.components.PredictiveBackPhysics.SPRING_DAMPING,
-                        stiffness = ru.mesh.expressive.ui.components.PredictiveBackPhysics.SPRING_STIFFNESS
+            if (committed) {
+                coroutineScope.launch {
+                    isBackCompleting = false
+                    frozenPrevTab = null
+                    predictiveBackAnim.snapTo(0f)
+                    commitBackAnim.snapTo(0f)
+                    predictiveBackDyPx = 0f
+                }
+            } else {
+                isBackCompleting = false
+                frozenPrevTab = null
+                coroutineScope.launch {
+                    commitBackAnim.snapTo(0f)
+                    predictiveBackAnim.animateTo(
+                        targetValue = 0f,
+                        animationSpec = spring(
+                            dampingRatio = ru.mesh.expressive.ui.components.PredictiveBackPhysics.SPRING_DAMPING,
+                            stiffness = ru.mesh.expressive.ui.components.PredictiveBackPhysics.SPRING_STIFFNESS
+                        )
                     )
-                )
-                predictiveBackDyPx = 0f
+                    predictiveBackDyPx = 0f
+                }
             }
             throw e
         }
@@ -801,8 +815,9 @@ fun MeshMainApp(
         if (drawerState.isOpen) {
             coroutineScope.launch { drawerState.close() }
         }
+        val wasInDock = viewModel.currentTab.value in dockTabs
         viewModel.selectTab(tab)
-        if (viewModel.currentTab.value == tab) {
+        if (wasInDock && viewModel.currentTab.value == tab) {
             val targetIndex = dockTabs.indexOf(tab)
             if (targetIndex >= 0 && pagerState.currentPage != targetIndex) {
                 coroutineScope.launch {
@@ -817,10 +832,10 @@ fun MeshMainApp(
         }
     }
 
-    // Sync pager when currentTab changes (e.g. from drawer or external navigation)
+    // Sync pager when currentTab changes (e.g. from Settings/secondary screen, drawer, or external navigation)
     LaunchedEffect(currentTab, dockTabs) {
         val targetIndex = dockTabs.indexOf(currentTab)
-        if (targetIndex >= 0 && pagerState.currentPage != targetIndex && !isDockClickAnimating) {
+        if (targetIndex >= 0 && pagerState.currentPage != targetIndex) {
             isDockClickAnimating = true
             try {
                 pagerState.scrollToPage(targetIndex)
@@ -876,7 +891,7 @@ fun MeshMainApp(
     val collegeServices = remember {
         listOf(
             DrawerEntry(MainTab.STUDENT_CARD, "Студенческий билет", Icons.Rounded.Badge),
-            DrawerEntry(MainTab.GRADEBOOK, "Зачетная книжка", Icons.Rounded.MenuBook)
+            DrawerEntry(MainTab.GRADEBOOK, "Зачетная книжка", Icons.AutoMirrored.Rounded.MenuBook)
         )
     }
 

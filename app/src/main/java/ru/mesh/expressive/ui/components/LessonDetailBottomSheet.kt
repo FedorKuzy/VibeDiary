@@ -2754,7 +2754,11 @@ private fun ClassWorkMarksInferenceSection(
                         color = MaterialTheme.colorScheme.surfaceContainerHighest
                     ) {
                         Text(
-                            text = "${result.dateBefore} → ${result.dateAfter}",
+                            text = if (result.hasStaggeredGrading) {
+                                "${result.dateBefore} → ${result.dateAfter}+"
+                            } else {
+                                "${result.dateBefore} → ${result.dateAfter}"
+                            },
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
@@ -2772,6 +2776,58 @@ private fun ClassWorkMarksInferenceSection(
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                    }
+                }
+
+                // Multi-table evidence chips & strict histogram reconciliation counter
+                val assignedByMark = remember(result.entries) {
+                    result.entries.mapNotNull { it.inferredMark }.groupingBy { it }.eachCount()
+                }
+                val histCheckText = remember(result.histogram, assignedByMark) {
+                    if (result.histogram.isEmpty()) ""
+                    else listOf(5, 4, 3, 2)
+                        .filter { (result.histogram[it] ?: 0) > 0 }
+                        .joinToString(" · ") { m ->
+                            val got = assignedByMark[m] ?: 0
+                            val total = result.histogram[m] ?: 0
+                            "$m: $got/$total"
+                        }
+                }
+                val summaryChips = remember(result.evidenceTables, result.hasStaggeredGrading, histCheckText) {
+                    buildList {
+                        if (histCheckText.isNotBlank()) add(histCheckText to true)
+                        result.evidenceTables.forEach { ev -> add(ev to false) }
+                        if (result.hasStaggeredGrading) add("Несколько дней" to false)
+                    }
+                }
+                if (summaryChips.isNotEmpty()) {
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(summaryChips) { (chipText, isPrimaryChip) ->
+                            Surface(
+                                shape = PillShape,
+                                color = if (isPrimaryChip) {
+                                    MaterialTheme.colorScheme.secondaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh
+                                }
+                            ) {
+                                Text(
+                                    text = chipText,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontSize = 10.sp,
+                                    fontWeight = if (isPrimaryChip) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isPrimaryChip) {
+                                        MaterialTheme.colorScheme.onSecondaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -2807,7 +2863,7 @@ private fun ClassWorkMarksInferenceSection(
                                 .padding(top = 2.dp)
                         )
                         Text(
-                            text = "Математический расчёт по суточному сдвигу рейтинга МЭШ и гистограмме класса. Возможны погрешности, если в тот же день ученику выставили несколько оценок.",
+                            text = "Глобальный математический расчёт по многодневной истории рейтинга, общему рейтингу (Месяц/Год) и гистограмме МЭШ. Число назначенных оценок строго не превышает гистограмму класса.",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -2851,7 +2907,7 @@ private fun InferredClassmateWorkRow(
             if (isDark) ScoreOrangeDark else ScoreOrangeLight
         )
         InferenceConfidence.UNCHANGED_APPROX -> Triple(
-            "Без сдвига",
+            "≈",
             MaterialTheme.colorScheme.surfaceContainerHighest,
             MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -2934,12 +2990,12 @@ private fun InferredClassmateWorkRow(
                         )
                     }
                 }
-                if (entry.note.isNotBlank() && entry.confidence != InferenceConfidence.EXACT) {
+                if (entry.note.isNotBlank()) {
                     Text(
                         text = entry.note,
                         style = MaterialTheme.typography.labelSmall,
                         fontSize = 10.sp,
-                        color = if (isMe) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                        color = if (isMe) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )

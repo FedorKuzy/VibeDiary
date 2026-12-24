@@ -30,6 +30,7 @@ import ru.mesh.expressive.util.MarksNotificationManager
 class CdzAutoFinishService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val wakeLockLock = Any()
     private var countdownJob: Job? = null
     private var watchdogJob: Job? = null
     private var wakeLock: PowerManager.WakeLock? = null
@@ -57,7 +58,9 @@ class CdzAutoFinishService : Service() {
                 _isFinishingInProgress.value = false
                 _remainingSeconds.value = totalSeconds
 
-                enterForeground(buildCountdownNotification(totalSeconds, _activeTestTitle.value))
+                if (!enterForeground(buildCountdownNotification(totalSeconds, _activeTestTitle.value))) {
+                    return START_NOT_STICKY
+                }
                 acquireWakeLock((totalSeconds + 60) * 1000L)
                 startCountdownLoop()
             }
@@ -68,7 +71,9 @@ class CdzAutoFinishService : Service() {
                 val updated = (base + extra).coerceIn(1, MAX_TIMER_SECONDS)
                 _remainingSeconds.value = updated
                 _isFinishingInProgress.value = false
-                enterForeground(buildCountdownNotification(updated, _activeTestTitle.value))
+                if (!enterForeground(buildCountdownNotification(updated, _activeTestTitle.value))) {
+                    return START_NOT_STICKY
+                }
                 acquireWakeLock((updated + 60) * 1000L)
                 if (countdownJob?.isActive != true) {
                     startCountdownLoop()
@@ -76,14 +81,12 @@ class CdzAutoFinishService : Service() {
             }
 
             ACTION_MARK_COMPLETED -> {
-                enterForeground(buildFinishingNotification(_activeTestTitle.value))
                 val hasTriggered = intent.hasExtra(EXTRA_TRIGGERED)
                 val triggered = if (hasTriggered) intent.getBooleanExtra(EXTRA_TRIGGERED, false) else null
                 completeAndExit(triggered)
             }
 
             ACTION_CANCEL -> {
-                enterForeground(buildFinishingNotification(_activeTestTitle.value))
                 stopAndExit(clearState = true)
             }
 
@@ -176,8 +179,8 @@ class CdzAutoFinishService : Service() {
         stopAndExit(clearState = true)
     }
 
-    private fun enterForeground(notification: Notification) {
-        runCatching {
+    private fun enterForeground(notification: Notification): Boolean {
+        return runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(
                     NOTIF_FOREGROUND_ID,
@@ -187,15 +190,17 @@ class CdzAutoFinishService : Service() {
             } else {
                 startForeground(NOTIF_FOREGROUND_ID, notification)
             }
-        }.onFailure {
+            true
+        }.getOrElse {
             stopAndExit(clearState = true)
+            false
         }
     }
 
     private fun updateOngoingNotification(notification: Notification) {
         if (!MarksNotificationManager.hasNotificationPermission(this)) return
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        nm.notify(NOTIF_FOREGROUND_ID, notification)
+        runCatching { nm.notify(NOTIF_FOREGROUND_ID, notification) }
     }
 
     private fun postCompletionNotification(text: String) {
@@ -208,7 +213,7 @@ class CdzAutoFinishService : Service() {
             .setStyle(Notification.BigTextStyle().bigText(text))
             .setAutoCancel(true)
             .setContentIntent(buildOpenAppPendingIntent())
-        nm.notify(NOTIF_RESULT_ID, builder.build())
+        runCatching { nm.notify(NOTIF_RESULT_ID, builder.build()) }
     }
 
     private fun buildCountdownNotification(seconds: Int, testTitle: String): Notification {
@@ -216,7 +221,7 @@ class CdzAutoFinishService : Service() {
         val cancelIntent = Intent(this, CdzAutoFinishService::class.java).apply {
             action = ACTION_CANCEL
         }
-        val cancelPendingIntent = PendingIntent.getForegroundService(
+        val cancelPendingIntent = PendingIntent.getService(
             this,
             REQ_CANCEL,
             cancelIntent,
@@ -268,20 +273,24 @@ class CdzAutoFinishService : Service() {
 
     private fun acquireWakeLock(timeoutMs: Long) {
         val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
-        val wl = wakeLock ?: pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKE_LOCK_TAG).apply {
-            setReferenceCounted(false)
-        }.also { wakeLock = it }
-        runCatching {
-            if (wl.isHeld) wl.release()
-            wl.acquire(timeoutMs.coerceAtLeast(30_000L))
+        synchronized(wakeLockLock) {
+            val wl = wakeLock ?: pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKE_LOCK_TAG).apply {
+                setReferenceCounted(false)
+            }.also { wakeLock = it }
+            runCatching {
+                if (wl.isHeld) wl.release()
+                wl.acquire(timeoutMs.coerceAtLeast(30_000L))
+            }
         }
     }
 
     private fun releaseWakeLock() {
-        runCatching {
-            wakeLock?.let { if (it.isHeld) it.release() }
+        synchronized(wakeLockLock) {
+            runCatching {
+                wakeLock?.let { if (it.isHeld) it.release() }
+            }
+            wakeLock = null
         }
-        wakeLock = null
     }
 
     override fun onDestroy() {
@@ -289,6 +298,10 @@ class CdzAutoFinishService : Service() {
         watchdogJob?.cancel()
         releaseWakeLock()
         serviceScope.cancel()
+        _remainingSeconds.value = null
+        _isFinishingInProgress.value = false
+        _pendingFinishToken.value = null
+        _isAiHumanTimer.value = false
         super.onDestroy()
     }
 
@@ -357,7 +370,14 @@ class CdzAutoFinishService : Service() {
                 putExtra(EXTRA_TITLE, testTitle.trim())
                 putExtra(EXTRA_IS_AI_HUMAN_TIMER, isAiHumanTimer)
             }
-            ContextCompat.startForegroundService(context, intent)
+            runCatching {
+                ContextCompat.startForegroundService(context.applicationContext, intent)
+            }.onFailure {
+                _remainingSeconds.value = null
+                _isFinishingInProgress.value = false
+                _pendingFinishToken.value = null
+                _isAiHumanTimer.value = false
+            }
         }
 
         fun addSeconds(context: Context, extraSeconds: Int) {
@@ -369,7 +389,7 @@ class CdzAutoFinishService : Service() {
                 action = ACTION_ADD_SECONDS
                 putExtra(EXTRA_EXTRA_SECONDS, extraSeconds)
             }
-            ContextCompat.startForegroundService(context, intent)
+            runCatching { ContextCompat.startForegroundService(context.applicationContext, intent) }
         }
 
         fun consumeFinishToken(token: Long): Boolean {
@@ -378,11 +398,18 @@ class CdzAutoFinishService : Service() {
 
         fun markCompleted(context: Context, triggered: Boolean) {
             if (_remainingSeconds.value == null && !_isFinishingInProgress.value) return
-            val intent = Intent(context, CdzAutoFinishService::class.java).apply {
+            val appCtx = context.applicationContext
+            val intent = Intent(appCtx, CdzAutoFinishService::class.java).apply {
                 action = ACTION_MARK_COMPLETED
                 putExtra(EXTRA_TRIGGERED, triggered)
             }
-            runCatching { ContextCompat.startForegroundService(context, intent) }
+            runCatching { appCtx.startService(intent) }
+                .onFailure {
+                    _remainingSeconds.value = null
+                    _isFinishingInProgress.value = false
+                    _pendingFinishToken.value = null
+                    runCatching { appCtx.stopService(Intent(appCtx, CdzAutoFinishService::class.java)) }
+                }
         }
 
         fun cancel(context: Context) {
@@ -393,10 +420,14 @@ class CdzAutoFinishService : Service() {
             _isFinishingInProgress.value = false
             _pendingFinishToken.value = null
             _isAiHumanTimer.value = false
-            val intent = Intent(context, CdzAutoFinishService::class.java).apply {
+            val appCtx = context.applicationContext
+            val intent = Intent(appCtx, CdzAutoFinishService::class.java).apply {
                 action = ACTION_CANCEL
             }
-            runCatching { ContextCompat.startForegroundService(context, intent) }
+            runCatching { appCtx.startService(intent) }
+                .onFailure {
+                    runCatching { appCtx.stopService(Intent(appCtx, CdzAutoFinishService::class.java)) }
+                }
         }
 
         private fun ensureChannels(context: Context) {

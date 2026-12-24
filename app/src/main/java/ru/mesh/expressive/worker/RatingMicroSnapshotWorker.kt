@@ -12,7 +12,9 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import kotlinx.coroutines.CancellationException
 import ru.mesh.expressive.data.local.SessionManager
+import ru.mesh.expressive.data.local.TokenUtils
 import ru.mesh.expressive.data.remote.MeshAntiFraudGuard
+import ru.mesh.expressive.data.remote.OAuthManager
 import ru.mesh.expressive.data.repository.MeshRepository
 import ru.mesh.expressive.feature.marks.ClassmateRatingDeltaStore
 import ru.mesh.expressive.feature.marks.ClassmateRatingSnapshotEntry
@@ -183,10 +185,51 @@ class RatingMicroSnapshotWorker(
             return Result.success()
         }
 
-        val sessionManager = SessionManager(ctx)
+        val sessionManager = runCatching { SessionManager(ctx) }.getOrNull()
+            ?: return Result.success()
         if (!sessionManager.isLoggedIn) {
             Log.d(TAG, "Skipped micro-snapshot step=$burstStep: user not logged in")
             return Result.success()
+        }
+        val region = sessionManager.getActiveRegion()
+        if (region.isGosuslugiProvider) {
+            Log.d(TAG, "Skipped micro-snapshot step=$burstStep: rating unsupported for gosuslugi region")
+            return Result.success()
+        }
+        val personGuid = sessionManager.cachedProfile?.contingentGuid?.trim().orEmpty()
+        val classUnitId = sessionManager.classUnitId.takeIf { it > 0L }
+            ?: sessionManager.cachedProfile?.classUnitId
+            ?: 0L
+        if (personGuid.isBlank() || classUnitId <= 0L) {
+            Log.d(TAG, "Skipped micro-snapshot step=$burstStep: missing personId or classUnitId")
+            return Result.success()
+        }
+
+        val currentRawToken = TokenUtils.normalizeRawToken(sessionManager.authToken)
+        if (currentRawToken.isBlank()) {
+            Log.d(TAG, "Skipped micro-snapshot step=$burstStep: missing auth token")
+            return Result.success()
+        }
+        if (TokenUtils.isJwtExpired(currentRawToken)) {
+            if (isAntiFraudCooldownActive(System.currentTimeMillis())) {
+                Log.d(TAG, "Skipped micro-snapshot step=$burstStep: token expired during anti-fraud cooldown")
+                return Result.success()
+            }
+            val refreshed = try {
+                OAuthManager.refreshMeshOrCookieSession(
+                    sessionManager = sessionManager,
+                    failedToken = currentRawToken,
+                    force = false,
+                ).getOrNull()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+            if (refreshed.isNullOrBlank()) {
+                Log.d(TAG, "Skipped micro-snapshot step=$burstStep: background token refresh failed")
+                return Result.success()
+            }
         }
 
         return try {
@@ -308,9 +351,11 @@ class RatingMicroSnapshotWorker(
                 subjectId = subjectId ?: 0L,
                 delayMinutes = RatingMicroSnapshotPolicy.STEP_DELAY_MINUTES,
             )
-            WorkManager.getInstance(context.applicationContext)
-                .enqueueUniqueWork(UNIQUE_WORK_NAME, ExistingWorkPolicy.KEEP, request)
-            return true
+            return runCatching {
+                WorkManager.getInstance(context.applicationContext)
+                    .enqueueUniqueWork(UNIQUE_WORK_NAME, ExistingWorkPolicy.KEEP, request)
+                true
+            }.getOrDefault(false)
         }
 
         private fun enqueueNextStep(
@@ -326,8 +371,10 @@ class RatingMicroSnapshotWorker(
                 subjectId = subjectId,
                 delayMinutes = delayMinutes,
             )
-            WorkManager.getInstance(context.applicationContext)
-                .enqueueUniqueWork(UNIQUE_WORK_NAME, ExistingWorkPolicy.APPEND_OR_REPLACE, request)
+            runCatching {
+                WorkManager.getInstance(context.applicationContext)
+                    .enqueueUniqueWork(UNIQUE_WORK_NAME, ExistingWorkPolicy.APPEND_OR_REPLACE, request)
+            }
         }
 
         private fun buildWorkRequest(

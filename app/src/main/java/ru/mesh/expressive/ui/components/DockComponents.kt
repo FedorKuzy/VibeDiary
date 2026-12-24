@@ -39,8 +39,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.layout.positionInParent
 import kotlin.math.roundToInt
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Assignment
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.AccountCircle
-import androidx.compose.material.icons.rounded.Assignment
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Badge
 import androidx.compose.material.icons.rounded.Map
@@ -49,21 +50,16 @@ import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.CardGiftcard
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.DynamicFeed
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Groups
-import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Menu
-import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.MilitaryTech
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Restaurant
 import androidx.compose.material.icons.rounded.School
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -136,7 +132,7 @@ fun mainTabMeta(tab: MainTab): Triple<ImageVector, ImageVector, String> {
     return when (tab) {
         MainTab.DASHBOARD -> Triple(SymbolHome, SymbolHome, "Главная")
         MainTab.SCHEDULE -> Triple(Icons.Rounded.CalendarMonth, Icons.Rounded.CalendarMonth, "Уроки")
-        MainTab.HOMEWORK -> Triple(Icons.Rounded.Assignment, Icons.Rounded.Assignment, "ДЗ")
+        MainTab.HOMEWORK -> Triple(Icons.AutoMirrored.Rounded.Assignment, Icons.AutoMirrored.Rounded.Assignment, "ДЗ")
         MainTab.MARKS -> Triple(Icons.Rounded.Grade, Icons.Rounded.Grade, "Оценки")
         MainTab.EXAMS -> Triple(Icons.Rounded.School, Icons.Rounded.School, "Экзамены")
         MainTab.GIFTS -> Triple(Icons.Rounded.CardGiftcard, Icons.Rounded.CardGiftcard, "Подарки")
@@ -152,7 +148,7 @@ fun mainTabMeta(tab: MainTab): Triple<ImageVector, ImageVector, String> {
         MainTab.MOSKVENOK -> Triple(Icons.Rounded.Badge, Icons.Rounded.Badge, "Москвёнок")
         MainTab.EVENTS_FEED -> Triple(Icons.Rounded.Notifications, Icons.Rounded.Notifications, "События")
         MainTab.PORTFOLIO -> Triple(Icons.Rounded.MilitaryTech, Icons.Rounded.MilitaryTech, "Портфолио")
-        MainTab.GRADEBOOK -> Triple(Icons.Rounded.MenuBook, Icons.Rounded.MenuBook, "Зачётка")
+        MainTab.GRADEBOOK -> Triple(Icons.AutoMirrored.Rounded.MenuBook, Icons.AutoMirrored.Rounded.MenuBook, "Зачётка")
         MainTab.STUDENT_CARD -> Triple(Icons.Rounded.Badge, Icons.Rounded.Badge, "Студенческий")
         MainTab.SETTINGS -> Triple(SymbolSettings, SymbolSettings, "Настройки")
         MainTab.AUTH -> Triple(Icons.Rounded.AccountCircle, Icons.Rounded.AccountCircle, "Вход")
@@ -550,7 +546,7 @@ fun <T> ExpressiveLiquidGlassPillSelector(
     val motion = rememberExpressiveMotion()
     val density = LocalDensity.current
     val scrollState = rememberScrollState()
-    val itemBounds = remember(items.size) { androidx.compose.runtime.mutableStateMapOf<Int, Pair<Float, Float>>() }
+    val itemBounds = remember(items) { androidx.compose.runtime.mutableStateMapOf<Int, Pair<Float, Float>>() }
     val selectedIndex = items.indexOf(selectedItem)
     val targetBounds = if (selectedIndex >= 0) itemBounds[selectedIndex] else null
 

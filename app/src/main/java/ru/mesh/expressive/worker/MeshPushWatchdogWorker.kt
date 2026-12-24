@@ -8,6 +8,9 @@ import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import ru.mesh.expressive.data.local.SessionManager
 import ru.mesh.expressive.util.MarksNotificationManager
 import java.util.concurrent.TimeUnit
@@ -25,14 +28,23 @@ class MeshPushWatchdogWorker(
 
     override suspend fun doWork(): Result {
         val appCtx = applicationContext
-        val sessionManager = SessionManager(appCtx)
+        val sessionManager = runCatching { SessionManager(appCtx) }.getOrNull()
+            ?: return Result.success()
         if (!sessionManager.marksNotifyEnabled) {
             MarksNotificationManager.cancelPeriodicSync(appCtx)
             return Result.success()
         }
+        if (sessionManager.authToken.isNullOrBlank() || sessionManager.studentId <= 0L) {
+            return Result.success()
+        }
 
-        runCatching {
-            MarksNotificationManager.pollNotificationsSearch(appCtx, sessionManager)
+        try {
+            withContext(Dispatchers.IO) {
+                MarksNotificationManager.pollNotificationsSearch(appCtx, sessionManager)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
         }
         runCatching {
             MarksNotificationManager.scheduleExactAlarmOnly(appCtx, sessionManager)

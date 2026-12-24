@@ -16,7 +16,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -715,7 +714,7 @@ private fun MoskvenokQrCard(
                     (remainingMs.toFloat() / validTimeMs.toFloat()).coerceIn(0f, 1f)
                 }
                 LinearProgressIndicator(
-                    progress = progress,
+                    progress = { progress },
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(modifier = Modifier.height(8.dp))
@@ -1783,7 +1782,7 @@ private fun moskvenokSqueezeResultLabel(result: String): String = when {
 
 @Composable
 private fun MoskvenokOfflineGracePill(modifier: Modifier = Modifier) {
-    val isDark = isSystemInDarkTheme()
+    val isDark = ru.mesh.expressive.ui.theme.LocalIsDarkTheme.current
     val bgColor = if (isDark) Color(0xFF332613) else Color(0xFFFFF4E0)
     val borderColor = if (isDark) Color(0xFFFFB74D).copy(alpha = 0.55f) else Color(0xFFFFB74D)
     val fgColor = if (isDark) Color(0xFFFFCC80) else Color(0xFFB25E00)
@@ -1902,7 +1901,7 @@ private fun MoskvenokTurnstileDialog(
 
         Surface(
             modifier = Modifier.fillMaxSize(),
-            color = MaterialTheme.colorScheme.surface
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 1f)
         ) {
             Column(
                 modifier = Modifier
@@ -2050,7 +2049,7 @@ private fun MoskvenokTurnstileDialog(
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             LinearProgressIndicator(
-                                progress = progress,
+                                progress = { progress },
                                 modifier = Modifier.fillMaxWidth()
                             )
                             if (!offlineGraceActive) {
