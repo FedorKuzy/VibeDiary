@@ -1,0 +1,429 @@
+package ru.mesh.expressive.service
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import android.os.PowerManager
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import ru.mesh.expressive.MainActivity
+import ru.mesh.expressive.R
+import ru.mesh.expressive.ui.components.formatTimerDuration
+import ru.mesh.expressive.util.MarksNotificationManager
+
+class CdzAutoFinishService : Service() {
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var countdownJob: Job? = null
+    private var watchdogJob: Job? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        ensureChannels(this)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        ensureChannels(this)
+        when (intent?.action) {
+            ACTION_START -> {
+                val totalSeconds = intent.getIntExtra(EXTRA_TOTAL_SECONDS, 60)
+                    .coerceIn(1, MAX_TIMER_SECONDS)
+                val title = intent.getStringExtra(EXTRA_TITLE).orEmpty().trim()
+                val isAiHumanTimer = intent.getBooleanExtra(EXTRA_IS_AI_HUMAN_TIMER, false)
+                if (title.isNotBlank()) {
+                    _activeTestTitle.value = title
+                }
+                _isAiHumanTimer.value = isAiHumanTimer
+                _pendingFinishToken.value = null
+                _isFinishingInProgress.value = false
+                _remainingSeconds.value = totalSeconds
+
+                enterForeground(buildCountdownNotification(totalSeconds, _activeTestTitle.value))
+                acquireWakeLock((totalSeconds + 60) * 1000L)
+                startCountdownLoop()
+            }
+
+            ACTION_ADD_SECONDS -> {
+                val extra = intent.getIntExtra(EXTRA_EXTRA_SECONDS, 60)
+                val base = _remainingSeconds.value ?: 0
+                val updated = (base + extra).coerceIn(1, MAX_TIMER_SECONDS)
+                _remainingSeconds.value = updated
+                _isFinishingInProgress.value = false
+                enterForeground(buildCountdownNotification(updated, _activeTestTitle.value))
+                acquireWakeLock((updated + 60) * 1000L)
+                if (countdownJob?.isActive != true) {
+                    startCountdownLoop()
+                }
+            }
+
+            ACTION_MARK_COMPLETED -> {
+                enterForeground(buildFinishingNotification(_activeTestTitle.value))
+                val hasTriggered = intent.hasExtra(EXTRA_TRIGGERED)
+                val triggered = if (hasTriggered) intent.getBooleanExtra(EXTRA_TRIGGERED, false) else null
+                completeAndExit(triggered)
+            }
+
+            ACTION_CANCEL -> {
+                enterForeground(buildFinishingNotification(_activeTestTitle.value))
+                stopAndExit(clearState = true)
+            }
+
+            else -> {
+                val cur = _remainingSeconds.value
+                if (cur != null && cur > 0) {
+                    enterForeground(buildCountdownNotification(cur, _activeTestTitle.value))
+                } else if (_isFinishingInProgress.value) {
+                    enterForeground(buildFinishingNotification(_activeTestTitle.value))
+                } else {
+                    stopAndExit(clearState = true)
+                }
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun startCountdownLoop() {
+        countdownJob?.cancel()
+        watchdogJob?.cancel()
+        countdownJob = serviceScope.launch {
+            while (true) {
+                val current = _remainingSeconds.value ?: break
+                if (current <= 0) {
+                    triggerAutoFinish()
+                    break
+                }
+                delay(1000L)
+                val latest = _remainingSeconds.value ?: break
+                val next = (latest - 1).coerceAtLeast(0)
+                if (next == 0) {
+                    triggerAutoFinish()
+                    break
+                } else {
+                    _remainingSeconds.value = next
+                    updateOngoingNotification(buildCountdownNotification(next, _activeTestTitle.value))
+                }
+            }
+        }
+    }
+
+    private fun triggerAutoFinish() {
+        _remainingSeconds.value = null
+        _isFinishingInProgress.value = true
+        acquireWakeLock(FINISH_WATCHDOG_MS + 10_000L)
+        enterForeground(buildFinishingNotification(_activeTestTitle.value))
+        _pendingFinishToken.value = System.nanoTime()
+
+        watchdogJob?.cancel()
+        watchdogJob = serviceScope.launch {
+            delay(FINISH_WATCHDOG_MS)
+            if (_isFinishingInProgress.value) {
+                completeAndExit(triggered = null)
+            }
+        }
+    }
+
+    private fun completeAndExit(triggered: Boolean?) {
+        countdownJob?.cancel()
+        watchdogJob?.cancel()
+        _remainingSeconds.value = null
+        _isFinishingInProgress.value = false
+        _pendingFinishToken.value = null
+
+        val testLabel = _activeTestTitle.value.ifBlank { "Тест ЦДЗ" }
+        val summaryText = when (triggered) {
+            true -> "$testLabel: тест автоматически завершён"
+            false -> "$testLabel: время вышло, но кнопка завершения не найдена"
+            null -> "$testLabel: таймер автозавершения остановлен"
+        }
+        postCompletionNotification(summaryText)
+        stopAndExit(clearState = false)
+    }
+
+    private fun stopAndExit(clearState: Boolean) {
+        countdownJob?.cancel()
+        watchdogJob?.cancel()
+        if (clearState) {
+            _remainingSeconds.value = null
+            _isFinishingInProgress.value = false
+            _pendingFinishToken.value = null
+            _isAiHumanTimer.value = false
+        }
+        releaseWakeLock()
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        stopSelf()
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        stopAndExit(clearState = true)
+    }
+
+    private fun enterForeground(notification: Notification) {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIF_FOREGROUND_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                )
+            } else {
+                startForeground(NOTIF_FOREGROUND_ID, notification)
+            }
+        }.onFailure {
+            stopAndExit(clearState = true)
+        }
+    }
+
+    private fun updateOngoingNotification(notification: Notification) {
+        if (!MarksNotificationManager.hasNotificationPermission(this)) return
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        nm.notify(NOTIF_FOREGROUND_ID, notification)
+    }
+
+    private fun postCompletionNotification(text: String) {
+        if (!MarksNotificationManager.hasNotificationPermission(this)) return
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val builder = Notification.Builder(this, CHANNEL_RESULT_ID)
+            .setSmallIcon(R.drawable.ic_notification_small)
+            .setContentTitle("Автозавершение ЦДЗ")
+            .setContentText(text)
+            .setStyle(Notification.BigTextStyle().bigText(text))
+            .setAutoCancel(true)
+            .setContentIntent(buildOpenAppPendingIntent())
+        nm.notify(NOTIF_RESULT_ID, builder.build())
+    }
+
+    private fun buildCountdownNotification(seconds: Int, testTitle: String): Notification {
+        val label = if (testTitle.isNotBlank()) testTitle else "Выполнение ЦДЗ"
+        val cancelIntent = Intent(this, CdzAutoFinishService::class.java).apply {
+            action = ACTION_CANCEL
+        }
+        val cancelPendingIntent = PendingIntent.getForegroundService(
+            this,
+            REQ_CANCEL,
+            cancelIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val prefix = if (_isAiHumanTimer.value) "ИИ-таймер ЦДЗ" else "Таймер ЦДЗ"
+        return Notification.Builder(this, CHANNEL_TIMER_ID)
+            .setSmallIcon(R.drawable.ic_notification_small)
+            .setContentTitle("$prefix: ${formatTimerDuration(seconds)}")
+            .setContentText("$label — автозавершение активно в фоне")
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setCategory(Notification.CATEGORY_PROGRESS)
+            .setContentIntent(buildOpenAppPendingIntent())
+            .addAction(
+                Notification.Action.Builder(
+                    null,
+                    "Отмена",
+                    cancelPendingIntent
+                ).build()
+            )
+            .build()
+    }
+
+    private fun buildFinishingNotification(testTitle: String): Notification {
+        val label = if (testTitle.isNotBlank()) testTitle else "Тест ЦДЗ"
+        return Notification.Builder(this, CHANNEL_TIMER_ID)
+            .setSmallIcon(R.drawable.ic_notification_small)
+            .setContentTitle("Завершаем ЦДЗ...")
+            .setContentText("$label — нажимаем кнопки завершения")
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setProgress(0, 0, true)
+            .setContentIntent(buildOpenAppPendingIntent())
+            .build()
+    }
+
+    private fun buildOpenAppPendingIntent(): PendingIntent {
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        return PendingIntent.getActivity(
+            this,
+            REQ_OPEN_APP,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private fun acquireWakeLock(timeoutMs: Long) {
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+        val wl = wakeLock ?: pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKE_LOCK_TAG).apply {
+            setReferenceCounted(false)
+        }.also { wakeLock = it }
+        runCatching {
+            if (wl.isHeld) wl.release()
+            wl.acquire(timeoutMs.coerceAtLeast(30_000L))
+        }
+    }
+
+    private fun releaseWakeLock() {
+        runCatching {
+            wakeLock?.let { if (it.isHeld) it.release() }
+        }
+        wakeLock = null
+    }
+
+    override fun onDestroy() {
+        countdownJob?.cancel()
+        watchdogJob?.cancel()
+        releaseWakeLock()
+        serviceScope.cancel()
+        super.onDestroy()
+    }
+
+    companion object {
+        private const val CHANNEL_TIMER_ID = "cdz_auto_finish_timer"
+        private const val CHANNEL_RESULT_ID = "cdz_auto_finish_result"
+        private const val NOTIF_FOREGROUND_ID = 4101
+        private const val NOTIF_RESULT_ID = 4102
+        private const val REQ_CANCEL = 4103
+        private const val REQ_OPEN_APP = 4104
+        private const val MAX_TIMER_SECONDS = 180 * 60
+        private const val FINISH_WATCHDOG_MS = 18_000L
+        private const val WAKE_LOCK_TAG = "VibeDiary:CdzAutoFinishWakeLock"
+
+        private const val ACTION_START = "ru.mesh.expressive.cdz.ACTION_START"
+        private const val ACTION_ADD_SECONDS = "ru.mesh.expressive.cdz.ACTION_ADD_SECONDS"
+        private const val ACTION_CANCEL = "ru.mesh.expressive.cdz.ACTION_CANCEL"
+        private const val ACTION_MARK_COMPLETED = "ru.mesh.expressive.cdz.ACTION_MARK_COMPLETED"
+
+        private const val EXTRA_TOTAL_SECONDS = "extra_total_seconds"
+        private const val EXTRA_EXTRA_SECONDS = "extra_extra_seconds"
+        private const val EXTRA_TITLE = "extra_title"
+        private const val EXTRA_TRIGGERED = "extra_triggered"
+        private const val EXTRA_IS_AI_HUMAN_TIMER = "extra_is_ai_human_timer"
+
+        private val _remainingSeconds = MutableStateFlow<Int?>(null)
+        val remainingSeconds: StateFlow<Int?> = _remainingSeconds.asStateFlow()
+
+        private val _isFinishingInProgress = MutableStateFlow(false)
+        val isFinishingInProgress: StateFlow<Boolean> = _isFinishingInProgress.asStateFlow()
+
+        private val _pendingFinishToken = MutableStateFlow<Long?>(null)
+        val pendingFinishToken: StateFlow<Long?> = _pendingFinishToken.asStateFlow()
+
+        private val _activeTestTitle = MutableStateFlow("")
+        val activeTestTitle: StateFlow<String> = _activeTestTitle.asStateFlow()
+
+        private val _isAiHumanTimer = MutableStateFlow(false)
+        val isAiHumanTimer: StateFlow<Boolean> = _isAiHumanTimer.asStateFlow()
+
+        fun start(context: Context, minutes: Int, testTitle: String = "") {
+            startSeconds(
+                context = context,
+                totalSeconds = minutes.coerceIn(1, 180) * 60,
+                testTitle = testTitle,
+                isAiHumanTimer = false,
+            )
+        }
+
+        fun startSeconds(
+            context: Context,
+            totalSeconds: Int,
+            testTitle: String = "",
+            isAiHumanTimer: Boolean = false,
+        ) {
+            val safeSeconds = totalSeconds.coerceIn(1, MAX_TIMER_SECONDS)
+            _activeTestTitle.value = testTitle.trim()
+            _isAiHumanTimer.value = isAiHumanTimer
+            _pendingFinishToken.value = null
+            _isFinishingInProgress.value = false
+            _remainingSeconds.value = safeSeconds
+
+            val intent = Intent(context, CdzAutoFinishService::class.java).apply {
+                action = ACTION_START
+                putExtra(EXTRA_TOTAL_SECONDS, safeSeconds)
+                putExtra(EXTRA_TITLE, testTitle.trim())
+                putExtra(EXTRA_IS_AI_HUMAN_TIMER, isAiHumanTimer)
+            }
+            ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun addSeconds(context: Context, extraSeconds: Int) {
+            if (_remainingSeconds.value == null && !_isFinishingInProgress.value) {
+                start(context, (extraSeconds / 60).coerceAtLeast(1), _activeTestTitle.value)
+                return
+            }
+            val intent = Intent(context, CdzAutoFinishService::class.java).apply {
+                action = ACTION_ADD_SECONDS
+                putExtra(EXTRA_EXTRA_SECONDS, extraSeconds)
+            }
+            ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun consumeFinishToken(token: Long): Boolean {
+            return _pendingFinishToken.compareAndSet(token, null)
+        }
+
+        fun markCompleted(context: Context, triggered: Boolean) {
+            if (_remainingSeconds.value == null && !_isFinishingInProgress.value) return
+            val intent = Intent(context, CdzAutoFinishService::class.java).apply {
+                action = ACTION_MARK_COMPLETED
+                putExtra(EXTRA_TRIGGERED, triggered)
+            }
+            runCatching { ContextCompat.startForegroundService(context, intent) }
+        }
+
+        fun cancel(context: Context) {
+            if (_remainingSeconds.value == null && !_isFinishingInProgress.value && _pendingFinishToken.value == null) {
+                return
+            }
+            _remainingSeconds.value = null
+            _isFinishingInProgress.value = false
+            _pendingFinishToken.value = null
+            _isAiHumanTimer.value = false
+            val intent = Intent(context, CdzAutoFinishService::class.java).apply {
+                action = ACTION_CANCEL
+            }
+            runCatching { ContextCompat.startForegroundService(context, intent) }
+        }
+
+        private fun ensureChannels(context: Context) {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            if (nm.getNotificationChannel(CHANNEL_TIMER_ID) == null) {
+                nm.createNotificationChannel(
+                    NotificationChannel(
+                        CHANNEL_TIMER_ID,
+                        "Таймер автозавершения ЦДЗ",
+                        NotificationManager.IMPORTANCE_LOW
+                    ).apply {
+                        description = "Поддерживает работу таймера автозавершения ЦДЗ в фоне"
+                        setShowBadge(false)
+                    }
+                )
+            }
+            if (nm.getNotificationChannel(CHANNEL_RESULT_ID) == null) {
+                nm.createNotificationChannel(
+                    NotificationChannel(
+                        CHANNEL_RESULT_ID,
+                        "Итог автозавершения ЦДЗ",
+                        NotificationManager.IMPORTANCE_DEFAULT
+                    ).apply {
+                        description = "Уведомления о завершении теста ЦДЗ по таймеру"
+                    }
+                )
+            }
+        }
+    }
+}

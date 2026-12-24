@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="shortcut_moskvenok_qr_short">QR «Москвёнок»</string>
+    <string name="shortcut_moskvenok_qr_long">Открыть QR «Москвёнок»</string>
+</resources>

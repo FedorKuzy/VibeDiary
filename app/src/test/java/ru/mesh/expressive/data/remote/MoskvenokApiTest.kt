@@ -1,0 +1,187 @@
+package ru.mesh.expressive.data.remote
+
+import com.google.gson.Gson
+import kotlinx.coroutines.runBlocking
+import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.IOException
+
+class MoskvenokApiTest {
+
+    @Test
+    fun `enabling a doc keeps every already connected service`() {
+        val current = MoskvenokSettings(
+            profile = listOf(1, 7, 22),
+            favorites = listOf(2, 7)
+        )
+
+        val updated = MoskvenokApi.withDocEnabled(current, docId = 31)
+
+        assertEquals(listOf(1, 7, 22, 31), updated.profile)
+        assertEquals(listOf(2, 7, 31), updated.favorites)
+    }
+
+    @Test
+    fun `enabling an already connected doc does not duplicate it`() {
+        val current = MoskvenokSettings(
+            profile = listOf(1, 22),
+            favorites = listOf(22)
+        )
+
+        val updated = MoskvenokApi.withDocEnabled(current)
+
+        assertEquals(listOf(1, 22), updated.profile)
+        assertEquals(listOf(22), updated.favorites)
+    }
+
+    @Test
+    fun `missing lists are treated as empty but still preserve the new doc`() {
+        val updated = MoskvenokApi.withDocEnabled(MoskvenokSettings())
+
+        assertEquals(listOf(MoskvenokApi.MOSKVENOK_DOC_ID), updated.profile)
+        assertEquals(listOf(MoskvenokApi.MOSKVENOK_DOC_ID), updated.favorites)
+    }
+
+    @Test
+    fun `enabled check uses the selected profile list`() {
+        assertTrue(MoskvenokApi.isDocEnabled(MoskvenokSettings(profile = listOf(1, 22))))
+        assertFalse(MoskvenokApi.isDocEnabled(MoskvenokSettings(profile = listOf(1, 7))))
+        assertFalse(MoskvenokApi.isDocEnabled(null))
+    }
+
+    @Test
+    fun `settings without either list are rejected before saving`() {
+        assertFalse(MoskvenokApi.canMergeSettings(null))
+        assertFalse(MoskvenokApi.canMergeSettings(MoskvenokSettings()))
+        assertTrue(MoskvenokApi.canMergeSettings(MoskvenokSettings(profile = emptyList())))
+        assertTrue(MoskvenokApi.canMergeSettings(MoskvenokSettings(favorites = emptyList())))
+    }
+
+    @Test
+    fun `refresh without message still means documents are processing`() {
+        assertTrue(MoskvenokApi.isProcessing(MoskvenokObjectsResponse(refresh = 1)))
+        assertTrue(MoskvenokApi.isProcessing(MoskvenokDocumentResponse(refresh = 5)))
+        assertFalse(MoskvenokApi.isProcessing(MoskvenokObjectsResponse(refresh = 0)))
+        assertFalse(MoskvenokApi.isProcessing(MoskvenokDocumentResponse(refresh = 0)))
+        assertFalse(MoskvenokApi.isProcessing(MoskvenokObjectsResponse()))
+    }
+
+    @Test
+    fun `server refresh is used as the retry pause in seconds`() {
+        assertEquals(1_000L, MoskvenokApi.refreshDelayMs(1))
+        assertEquals(7_000L, MoskvenokApi.refreshDelayMs(7))
+        assertEquals(5_000L, MoskvenokApi.refreshDelayMs(null))
+        assertEquals(5_000L, MoskvenokApi.refreshDelayMs(0))
+        assertEquals(5_000L, MoskvenokApi.refreshDelayMs(-3))
+        assertEquals(30_000L, MoskvenokApi.refreshDelayMs(600))
+    }
+
+    @Test
+    fun `session refresh response reads docs availability`() {
+        val parsed = Gson().fromJson(
+            """{"favs":2,"docs":2,"doc_usersettings_empty":"false"}""",
+            MoskvenokSessionRefreshResponse::class.java
+        )
+
+        assertEquals(2, parsed.docs)
+        assertEquals(2, parsed.favs)
+        assertEquals("false", parsed.docUsersettingsEmpty)
+        assertFalse(MoskvenokApi.isProcessing(parsed))
+    }
+
+    @Test
+    fun `session refresh can still report processing`() {
+        assertTrue(MoskvenokApi.isProcessing(MoskvenokSessionRefreshResponse(refresh = 1)))
+        assertFalse(MoskvenokApi.isProcessing(MoskvenokSessionRefreshResponse(refresh = 0)))
+        val empty: MoskvenokSessionRefreshResponse? = null
+        assertFalse(MoskvenokApi.isProcessing(empty))
+    }
+
+    @Test
+    fun `session refresh request keeps the android platform`() {
+        assertEquals(
+            """{"platform":"android"}""",
+            Gson().toJson(MoskvenokSessionRefreshRequest())
+        )
+    }
+
+    @Test
+    fun `obtainSession propagates IOException on weak network timeout instead of returning null relogin`() {
+        val failingClient = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { throw IOException("Simulated school network timeout") })
+            .build()
+
+        var caughtIo: IOException? = null
+        try {
+            runBlocking {
+                MoskvenokApi.obtainSession(
+                    jar = mapOf("Ltpatoken2" to "valid"),
+                    device = "TEST_DEVICE",
+                    client = failingClient,
+                )
+            }
+        } catch (io: IOException) {
+            caughtIo = io
+        }
+        assertTrue("Expected IOException to propagate for squeeze retry", caughtIo != null)
+    }
+
+    @Test
+    fun `obtainSession throws IOException on HTTP 503 overload and returns null on HTTP 200 login form`() {
+        val server503Client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(503)
+                    .message("Service Unavailable")
+                    .body("busy".toResponseBody("text/plain".toMediaType()))
+                    .build()
+            })
+            .build()
+
+        var caught503: IOException? = null
+        try {
+            runBlocking {
+                MoskvenokApi.obtainSession(
+                    jar = mapOf("Ltpatoken2" to "valid"),
+                    device = "TEST_DEVICE",
+                    client = server503Client,
+                )
+            }
+        } catch (io: IOException) {
+            caught503 = io
+        }
+        assertTrue("Expected 503 to throw IOException instead of forcing relogin", caught503 != null)
+
+        val loginFormClient = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body("<html>login form</html>".toResponseBody("text/html".toMediaType()))
+                    .build()
+            })
+            .build()
+
+        val authRejected = runBlocking {
+            MoskvenokApi.obtainSession(
+                jar = mapOf("Ltpatoken2" to "expired"),
+                device = "TEST_DEVICE",
+                client = loginFormClient,
+            )
+        }
+        assertNull("HTTP 200 login form should return null (genuine relogin required)", authRejected)
+    }
+}

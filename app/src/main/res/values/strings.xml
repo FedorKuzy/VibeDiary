@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mesh_widget_name">VibeДневник — Расписание</string>
+    <string name="mesh_widget_description">Уроки на сегодня и завтра, средний балл и невыполненные ДЗ прямо на рабочем столе Android 16.</string>
+</resources>

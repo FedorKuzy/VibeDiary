@@ -1,0 +1,919 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Zero trackers, Zero background GPS, Zero telemetry -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+
+    <queries>
+        <package android:name="ru.mos.myid" />
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+    </queries>
+
+    <application
+        android:name=".MeshApplication"
+        android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:label="VibeДневник"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.MeshExpressive"
+        android:networkSecurityConfig="@xml/network_security_config"
+        android:usesCleartextTraffic="false"
+        android:enableOnBackInvokedCallback="true">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+            android:theme="@style/Theme.MeshExpressive"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="dnevnik-mes" android:host="oauth2redirect" />
+                <data android:scheme="dnevnik-mes" android:host="oauth2redirect-region" />
+                <data android:scheme="dnevnik-myschool" android:host="oauth2redirect-region" />
+                <data android:scheme="diary-po" android:host="oauth2redirect" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="dnevnik-mes" android:host="authRegionRedirect" />
+                <data android:scheme="dnevnik-myschool" android:host="authRegionRedirect" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="gosuslugi-school" android:host="delegatedauth" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="dnevnik-mes" android:host="open" />
+            </intent-filter>
+        </activity>
+
+        <activity-alias
+            android:name=".MainActivityAliasDefault"
+            android:enabled="true"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher_round"
+            android:label="VibeДневник"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityAliasMesh"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_mesh"
+            android:roundIcon="@mipmap/ic_launcher_mesh_round"
+            android:label="VibeДневник"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityAliasCollege"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_college"
+            android:roundIcon="@mipmap/ic_launcher_college_round"
+            android:label="VibeДневник"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityAliasVibe01"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_vibe_01"
+            android:roundIcon="@mipmap/ic_launcher_vibe_01"
+            android:label="VibeДневник"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityAliasVibe02"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_vibe_02"
+            android:roundIcon="@mipmap/ic_launcher_vibe_02"
+            android:label="VibeДневник"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityAliasVibe03"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_vibe_03"
+            android:roundIcon="@mipmap/ic_launcher_vibe_03"
+            android:label="VibeДневник"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityAliasVibe04"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_vibe_04"
+            android:roundIcon="@mipmap/ic_launcher_vibe_04"
+            android:label="VibeДневник"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityAliasVibe05"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_vibe_05"
+            android:roundIcon="@mipmap/ic_launcher_vibe_05"
+            android:label="VibeДневник"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityAliasVibe06"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_vibe_06"
+            android:roundIcon="@mipmap/ic_launcher_vibe_06"
+            android:label="VibeДневник"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityAliasVibe07"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_vibe_07"
+            android:roundIcon="@mipmap/ic_launcher_vibe_07"
+            android:label="VibeДневник"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityAliasVibe08"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_vibe_08"
+            android:roundIcon="@mipmap/ic_launcher_vibe_08"
+            android:label="VibeДневник"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityAliasVibe09"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_vibe_09"
+            android:roundIcon="@mipmap/ic_launcher_vibe_09"
+            android:label="VibeДневник"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityAliasVibe10"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_vibe_10"
+            android:roundIcon="@mipmap/ic_launcher_vibe_10"
+            android:label="VibeДневник"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityAliasVibe11"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_vibe_11"
+            android:roundIcon="@mipmap/ic_launcher_vibe_11"
+            android:label="VibeДневник"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityAliasVibe12"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_vibe_12"
+            android:roundIcon="@mipmap/ic_launcher_vibe_12"
+            android:label="VibeДневник"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityAliasVibe13"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_vibe_13"
+            android:roundIcon="@mipmap/ic_launcher_vibe_13"
+            android:label="VibeДневник"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityAliasVibe14"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_vibe_14"
+            android:roundIcon="@mipmap/ic_launcher_vibe_14"
+            android:label="VibeДневник"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityAliasVibe15"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_vibe_15"
+            android:roundIcon="@mipmap/ic_launcher_vibe_15"
+            android:label="VibeДневник"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityAliasVibe16"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_vibe_16"
+            android:roundIcon="@mipmap/ic_launcher_vibe_16"
+            android:label="VibeДневник"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityAliasVibe17"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_vibe_17"
+            android:roundIcon="@mipmap/ic_launcher_vibe_17"
+            android:label="VibeДневник"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityAliasVibe18"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_vibe_18"
+            android:roundIcon="@mipmap/ic_launcher_vibe_18"
+            android:label="VibeДневник"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityAliasVibe19"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_vibe_19"
+            android:roundIcon="@mipmap/ic_launcher_vibe_19"
+            android:label="VibeДневник"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityAliasVibe20"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_vibe_20"
+            android:roundIcon="@mipmap/ic_launcher_vibe_20"
+            android:label="VibeДневник"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityAliasVibe21"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_vibe_21"
+            android:roundIcon="@mipmap/ic_launcher_vibe_21"
+            android:label="VibeДневник"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityAliasVibe22"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_vibe_22"
+            android:roundIcon="@mipmap/ic_launcher_vibe_22"
+            android:label="VibeДневник"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityAliasVibe23"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_vibe_23"
+            android:roundIcon="@mipmap/ic_launcher_vibe_23"
+            android:label="VibeДневник"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityAliasVibe24"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_vibe_24"
+            android:roundIcon="@mipmap/ic_launcher_vibe_24"
+            android:label="VibeДневник"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityAliasVibe25"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_vibe_25"
+            android:roundIcon="@mipmap/ic_launcher_vibe_25"
+            android:label="VibeДневник"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityAliasVibe26"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_vibe_26"
+            android:roundIcon="@mipmap/ic_launcher_vibe_26"
+            android:label="VibeДневник"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityAliasVibe27"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_vibe_27"
+            android:roundIcon="@mipmap/ic_launcher_vibe_27"
+            android:label="VibeДневник"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityAliasVibe28"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_vibe_28"
+            android:roundIcon="@mipmap/ic_launcher_vibe_28"
+            android:label="VibeДневник"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityAliasVibe29"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_vibe_29"
+            android:roundIcon="@mipmap/ic_launcher_vibe_29"
+            android:label="VibeДневник"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityAliasVibe30"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_vibe_30"
+            android:roundIcon="@mipmap/ic_launcher_vibe_30"
+            android:label="VibeДневник"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+        <service
+            android:name=".service.MarksSyncJobService"
+            android:permission="android.permission.BIND_JOB_SERVICE"
+            android:exported="false" />
+
+        <service
+            android:name=".service.CdzAutoFinishService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <service
+            android:name=".service.CdzBackgroundSolveService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <service
+            android:name=".service.CdzRestAutoFinishService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Background REST countdown and auto-finish for MESH CDZ tests" />
+        </service>
+
+        <service
+            android:name=".service.LessonLiveService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Live countdown timer for active homework focus sessions and ongoing school lessons" />
+        </service>
+
+        <service
+            android:name=".service.NextLessonTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_notification_small"
+            android:label="Следующий урок"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name=".service.MoskvenokQrTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_launcher_foreground"
+            android:label="QR «Москвёнок»"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <activity
+            android:name=".ui.ShareToLessonActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:label="В заметку к уроку"
+            android:taskAffinity=""
+            android:theme="@style/Theme.MeshExpressive">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+        </activity>
+
+        <receiver
+            android:name=".service.MarksSyncReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".util.FocusTimerActionReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".receiver.PreLessonAlertReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".receiver.MealsNotificationReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".data.notifications.EveningBackpackReminderReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="ru.mesh.expressive.ACTION_EVENING_BACKPACK_REMINDER" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".data.notifications.HotPointsReminderReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="ru.mesh.expressive.action.HOT_POINTS_REMINDER" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".util.ScheduleChangeDigestReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="ru.mesh.expressive.action.SCHEDULE_CHANGE_DIGEST" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".util.MoskvenokQrPreFetchReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="ru.mesh.vibediary.ACTION_PREFETCH_MOSKVENOK_QR" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".ui.widgets.WidgetTickReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.DATE_CHANGED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".ui.widgets.ScheduleWidgetReceiver"
+            android:exported="true"
+            android:label="@string/widget_schedule_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_schedule_info" />
+        </receiver>
+
+        <receiver
+            android:name=".ui.widgets.MarksWidgetReceiver"
+            android:exported="true"
+            android:label="@string/widget_marks_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_marks_info" />
+        </receiver>
+
+        <receiver
+            android:name=".ui.widgets.HomeworkWidgetReceiver"
+            android:exported="true"
+            android:label="@string/widget_homework_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_homework_info" />
+        </receiver>
+
+        <receiver
+            android:name=".ui.widgets.CarouselWidgetReceiver"
+            android:exported="true"
+            android:label="@string/widget_carousel_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_carousel_info" />
+        </receiver>
+
+        <receiver
+            android:name=".ui.widgets.CountdownWidgetReceiver"
+            android:exported="true"
+            android:label="@string/widget_countdown_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_countdown_info" />
+        </receiver>
+
+        <receiver
+            android:name=".ui.widgets.DashboardWidgetReceiver"
+            android:exported="true"
+            android:label="@string/widget_dashboard_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_dashboard_info" />
+        </receiver>
+
+        <receiver
+            android:name=".ui.widgets.EventsAttendanceWidgetReceiver"
+            android:exported="true"
+            android:label="@string/widget_events_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_events_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.MoskvenokQrWidgetProvider"
+            android:exported="true"
+            android:label="QR «Москвёнок»">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/moskvenok_qr_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.NextLessonCompactWidgetProvider"
+            android:exported="true"
+            android:label="Ближайший урок (2×1)">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/next_lesson_compact_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.CustomDashboardWidgetProvider"
+            android:exported="true"
+            android:label="VibeДневник — Кастомный виджет">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="ru.mesh.expressive.ACTION_REFRESH_CUSTOM_DASHBOARD_WIDGET" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/custom_dashboard_widget_info" />
+        </receiver>
+    </application>
+
+</manifest>
