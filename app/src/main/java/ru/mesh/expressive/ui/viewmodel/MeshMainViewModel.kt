@@ -623,8 +623,54 @@ class MeshMainViewModel(
             ru.mesh.expressive.util.MarksNotificationManager.ensureChannels(context)
             ru.mesh.expressive.util.ScheduleChangeNotificationHelper.ensureChannel(context)
             ru.mesh.expressive.util.MarksNotificationManager.schedulePeriodicSync(context, sessionManager)
+            viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    ru.mesh.expressive.util.MarksNotificationManager.pollNotificationsSearch(
+                        context = context.applicationContext,
+                        sessionManager = sessionManager,
+                        forceBypassGap = true
+                    )
+                }
+            }
         } else {
             ru.mesh.expressive.util.MarksNotificationManager.cancelPeriodicSync(context)
+        }
+    }
+
+    private val _notifManualCheckStatus = MutableStateFlow<String?>(null)
+    val notifManualCheckStatus: StateFlow<String?> = _notifManualCheckStatus.asStateFlow()
+
+    private val _isCheckingNotificationsNow = MutableStateFlow(false)
+    val isCheckingNotificationsNow: StateFlow<Boolean> = _isCheckingNotificationsNow.asStateFlow()
+
+    fun checkNotificationsAndMarksNow(context: android.content.Context) {
+        if (_isCheckingNotificationsNow.value) return
+        viewModelScope.launch {
+            _isCheckingNotificationsNow.value = true
+            _notifManualCheckStatus.value = "Проверяем МЭШ..."
+            try {
+                val appCtx = context.applicationContext
+                if (sessionManager.marksNotifyEnabled) {
+                    ru.mesh.expressive.util.MarksNotificationManager.ensureChannels(appCtx)
+                    ru.mesh.expressive.util.MarksNotificationManager.schedulePeriodicSync(appCtx, sessionManager)
+                }
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching {
+                        ru.mesh.expressive.util.MarksNotificationManager.pollNotificationsSearch(
+                            context = appCtx,
+                            sessionManager = sessionManager,
+                            forceBypassGap = true
+                        )
+                    }
+                    runCatching { repository.refreshMarksOnly() }
+                }
+                val summary = sessionManager.marksNotifyLastPollSummary
+                _notifManualCheckStatus.value = summary ?: "Проверка завершена"
+            } catch (e: Exception) {
+                _notifManualCheckStatus.value = "Ошибка: ${e.message ?: "не удалось связаться с МЭШ"}"
+            } finally {
+                _isCheckingNotificationsNow.value = false
+            }
         }
     }
 
@@ -753,6 +799,10 @@ class MeshMainViewModel(
     private val remoteRefreshMutex = kotlinx.coroutines.sync.Mutex()
     private val liveRefreshLock = Any()
     private var liveAutoRefreshJob: kotlinx.coroutines.Job? = null
+    @Volatile
+    private var lastForegroundResumeRefreshMs: Long = 0L
+
+    val lastMarksSyncMs: StateFlow<Long> = repository.lastMarksSyncMs
 
     private val tabHistory = ArrayDeque<MainTab>()
     private val _canNavigateBack = MutableStateFlow(false)
@@ -2704,21 +2754,61 @@ class MeshMainViewModel(
             }
             if (liveAutoRefreshJob?.isActive == true) return
             liveAutoRefreshJob = viewModelScope.launch {
+                // Мгновенное тихое обновление оценок при возврате в приложение (если прошло >= 12 сек)
+                val nowMs = System.currentTimeMillis()
+                if (nowMs - lastForegroundResumeRefreshMs >= 12_000L &&
+                    sessionManager.isLoggedIn &&
+                    sessionManager.authToken != "DEMO_TOKEN" &&
+                    !ru.mesh.expressive.data.remote.MeshAntiFraudGuard.isRateLimited()
+                ) {
+                    lastForegroundResumeRefreshMs = nowMs
+                    refreshMarksAndNotificationsFast()
+                }
                 while (isForegroundActive.get()) {
                     kotlinx.coroutines.delay(60_000L)
                     if (!isForegroundActive.get()) break
                     if (_isRefreshing.value || remoteRefreshMutex.isLocked) continue
                     if (sessionManager.authToken.isNullOrBlank() || sessionManager.authToken == "DEMO_TOKEN") continue
                     if (ru.mesh.expressive.data.remote.MeshAntiFraudGuard.isRateLimited()) continue
+                    lastForegroundResumeRefreshMs = System.currentTimeMillis()
                     refreshLiveSilently()
                 }
             }
         }
     }
 
+    fun refreshMarksSilentlyNow() {
+        viewModelScope.launch {
+            refreshMarksAndNotificationsFast()
+        }
+    }
+
+    private suspend fun refreshMarksAndNotificationsFast() {
+        if (!remoteRefreshMutex.tryLock()) return
+        try {
+            runCatching { repository.refreshMarksOnly() }
+            if (sessionManager.marksNotifyEnabled) {
+                MeshApplication.appContext?.let { ctx ->
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        runCatching {
+                            ru.mesh.expressive.util.MarksNotificationManager.pollNotificationsSearch(
+                                ctx,
+                                sessionManager
+                            )
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        } finally {
+            remoteRefreshMutex.unlock()
+        }
+    }
+
     private suspend fun refreshLiveSilently() {
         if (!remoteRefreshMutex.tryLock()) return
         try {
+            runCatching { repository.refreshMarksOnly() }
             if (sessionManager.marksNotifyEnabled) {
                 MeshApplication.appContext?.let { ctx ->
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {

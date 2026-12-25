@@ -978,7 +978,7 @@ class SessionManager(context: Context) {
 
     // --- Настройки уведомлений об оценках ---
     var marksNotifyEnabled: Boolean
-        get() = prefs.getBoolean("marks_notify_enabled", false)
+        get() = prefs.getBoolean("marks_notify_enabled", true)
         set(value) = prefs.edit().putBoolean("marks_notify_enabled", value).apply()
 
     var marksNotifyNew: Boolean
@@ -1064,6 +1064,18 @@ class SessionManager(context: Context) {
     var marksNotifyLastBirthdayDate: String?
         get() = prefs.getString("marks_notify_last_birthday_date", null)
         set(value) = prefs.edit().putString("marks_notify_last_birthday_date", value).apply()
+
+    var marksNotifyLastPollMs: Long
+        get() = prefs.getLong("marks_notify_last_poll_ms", 0L)
+        set(value) = prefs.edit().putLong("marks_notify_last_poll_ms", value).apply()
+
+    var marksNotifyLastPollSummary: String?
+        get() = prefs.getString("marks_notify_last_poll_summary", null)
+        set(value) = prefs.edit().putString("marks_notify_last_poll_summary", value).apply()
+
+    var marksNotifyNextAlarmMs: Long
+        get() = prefs.getLong("marks_notify_next_alarm_ms", 0L)
+        set(value) = prefs.edit().putLong("marks_notify_next_alarm_ms", value).apply()
 
     var eventsFeedSeenIds: Set<String>
         get() {

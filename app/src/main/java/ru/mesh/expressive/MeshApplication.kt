@@ -28,6 +28,13 @@ class MeshApplication : Application() {
                 )
             }
         }
+        if (sessionManager.isLoggedIn && sessionManager.marksNotifyEnabled) {
+            runCatching {
+                ru.mesh.expressive.util.MarksNotificationManager.ensureChannels(this)
+                ru.mesh.expressive.util.ScheduleChangeNotificationHelper.ensureChannel(this)
+                ru.mesh.expressive.util.MarksNotificationManager.schedulePeriodicSync(this, sessionManager)
+            }
+        }
         ru.mesh.expressive.ui.widgets.WidgetUpdateManager.triggerAsyncUpdate(this)
     }
 

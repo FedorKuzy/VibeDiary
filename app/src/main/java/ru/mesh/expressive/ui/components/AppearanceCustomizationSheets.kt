@@ -1209,6 +1209,16 @@ private fun DockStylePreviewOption(
     }
 }
 
+private enum class SurfaceMaterialPreset(
+    val title: String,
+    val subtitle: String
+) {
+    STANDARD("Стандарт", "Плотный Material 3"),
+    LIQUID_GLASS("Liquid Glass", "Стекло iOS без мути"),
+    FROSTED("Матовый", "Мягкий акрил"),
+    TINTED("Дымчатый", "Лёгкая вуаль")
+}
+
 @Composable
 fun WallpaperSettingsCard(
     hasWallpaper: Boolean,
@@ -1228,17 +1238,196 @@ fun WallpaperSettingsCard(
     onToggleLiquidGlass: ((Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val haptic = LocalHapticFeedback.current
     val isLiquidGlass = liquidGlass ?: LocalLiquidGlassEnabled.current
     val handleToggleLiquidGlass = onToggleLiquidGlass ?: LocalOnToggleLiquidGlass.current
+
+    val activeMaterial = when {
+        isLiquidGlass -> SurfaceMaterialPreset.LIQUID_GLASS
+        translucentCards && blur > 0.5f -> SurfaceMaterialPreset.FROSTED
+        translucentCards -> SurfaceMaterialPreset.TINTED
+        else -> SurfaceMaterialPreset.STANDARD
+    }
+
+    fun selectMaterial(preset: SurfaceMaterialPreset) {
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        when (preset) {
+            SurfaceMaterialPreset.STANDARD -> {
+                handleToggleLiquidGlass(false)
+                onToggleTranslucent(false)
+                onBlurChange(0f)
+                onCardOpacityChange(1f)
+                onDockOpacityChange(1f)
+            }
+            SurfaceMaterialPreset.LIQUID_GLASS -> {
+                onBlurChange(0f)
+                onToggleTranslucent(true)
+                handleToggleLiquidGlass(true)
+                if (cardOpacity > 0.55f) onCardOpacityChange(0.38f)
+                if (dockOpacity > 0.65f) onDockOpacityChange(0.45f)
+            }
+            SurfaceMaterialPreset.FROSTED -> {
+                handleToggleLiquidGlass(false)
+                onToggleTranslucent(true)
+                if (blur < 4f) onBlurChange(14f)
+                if (cardOpacity > 0.88f || cardOpacity < 0.45f) onCardOpacityChange(0.68f)
+                if (dockOpacity > 0.88f || dockOpacity < 0.45f) onDockOpacityChange(0.72f)
+            }
+            SurfaceMaterialPreset.TINTED -> {
+                handleToggleLiquidGlass(false)
+                onBlurChange(0f)
+                onToggleTranslucent(true)
+                if (cardOpacity > 0.90f || cardOpacity < 0.55f) onCardOpacityChange(0.78f)
+                if (dockOpacity > 0.90f || dockOpacity < 0.55f) onDockOpacityChange(0.82f)
+            }
+        }
+    }
+
     Column(
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         AppearanceCardHeader(
             icon = Icons.Rounded.Wallpaper,
-            title = "Обои и прозрачность",
-            subtitle = "Фоновое изображение, размытие и стекло карточек"
+            title = "Материал поверхностей и обои",
+            subtitle = "Чистый выбор стиля карточек без лишних тумблеров"
         )
+
+        // 2×2 Material Selector
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            SurfaceMaterialPreset.entries.chunked(2).forEach { rowPresets ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    rowPresets.forEach { preset ->
+                        val selected = activeMaterial == preset
+                        val cardBg by animateColorAsState(
+                            targetValue = if (selected) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHigh
+                            },
+                            label = "mat_bg_${preset.name}"
+                        )
+                        val borderColor by animateColorAsState(
+                            targetValue = if (selected) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                            },
+                            label = "mat_border_${preset.name}"
+                        )
+                        Surface(
+                            onClick = { selectMaterial(preset) },
+                            shape = RoundedCornerShape(18.dp),
+                            color = cardBg,
+                            border = BorderStroke(if (selected) 1.5.dp else 1.dp, borderColor),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 11.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = preset.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (selected) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (selected) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.CheckCircle,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = preset.subtitle,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (selected) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Выезжающая компактная настройка интенсивности — появляется только при выборе материала со стеклом
+        AnimatedVisibility(
+            visible = activeMaterial != SurfaceMaterialPreset.STANDARD,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically()
+        ) {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    val intensityLabel = when (activeMaterial) {
+                        SurfaceMaterialPreset.LIQUID_GLASS -> "Плотность Liquid Glass"
+                        SurfaceMaterialPreset.FROSTED -> "Плотность матового стекла"
+                        SurfaceMaterialPreset.TINTED -> "Плотность дымки"
+                        SurfaceMaterialPreset.STANDARD -> "Плотность"
+                    }
+                    LabeledExpressiveSlider(
+                        title = intensityLabel,
+                        valueText = "${(cardOpacity * 100).roundToInt()}%",
+                        value = cardOpacity,
+                        valueRange = 0.25f..0.95f,
+                        valueLabel = { "${(it * 100).roundToInt()}%" },
+                        onValueChange = { v ->
+                            onCardOpacityChange(v)
+                            onDockOpacityChange((v + 0.08f).coerceIn(0.30f, 0.98f))
+                        }
+                    )
+
+                    AnimatedVisibility(
+                        visible = activeMaterial == SurfaceMaterialPreset.FROSTED,
+                        enter = fadeIn() + expandVertically(),
+                        exit = fadeOut() + shrinkVertically()
+                    ) {
+                        LabeledExpressiveSlider(
+                            title = "Мягкость размытия",
+                            valueText = "${blur.roundToInt()} dp",
+                            value = blur.coerceIn(2f, 25f),
+                            valueRange = 2f..25f,
+                            valueLabel = { "${it.roundToInt()}" },
+                            onValueChange = onBlurChange
+                        )
+                    }
+                }
+            }
+        }
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1248,7 +1437,7 @@ fun WallpaperSettingsCard(
                 onClick = onPickWallpaper,
                 modifier = Modifier
                     .weight(1f)
-                    .defaultMinSize(minHeight = 48.dp),
+                    .defaultMinSize(minHeight = 46.dp),
                 shape = RoundedCornerShape(14.dp)
             ) {
                 Icon(
@@ -1263,7 +1452,7 @@ fun WallpaperSettingsCard(
             if (hasWallpaper) {
                 OutlinedButton(
                     onClick = onRemoveWallpaper,
-                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                    modifier = Modifier.defaultMinSize(minHeight = 46.dp),
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.outlinedButtonColors(
                         contentColor = MaterialTheme.colorScheme.error
@@ -1286,133 +1475,12 @@ fun WallpaperSettingsCard(
             exit = fadeOut() + shrinkVertically()
         ) {
             LabeledExpressiveSlider(
-                title = "Затемнение фона",
+                title = "Затемнение обоев",
                 valueText = "${(dim * 100).roundToInt()}%",
                 value = dim,
                 valueRange = 0f..0.85f,
                 valueLabel = { "${(it * 100).roundToInt()}%" },
                 onValueChange = onDimChange
-            )
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .defaultMinSize(minHeight = 48.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .clickable { onToggleTranslucent(!translucentCards) }
-                .padding(vertical = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Стекло карточек (Liquid Glass)",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text(
-                    text = "Работает даже без обоев — включается фирменный Liquid Glass фон и стеклянные грани",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Spacer(modifier = Modifier.width(12.dp))
-            ExpressiveSwitch(
-                checked = translucentCards,
-                onCheckedChange = onToggleTranslucent
-            )
-        }
-
-        LabeledExpressiveSlider(
-            title = "Прозрачность карточек",
-            valueText = "${(cardOpacity * 100).roundToInt()}%",
-            value = cardOpacity,
-            valueRange = 0.35f..1f,
-            valueLabel = { "${(it * 100).roundToInt()}%" },
-            onValueChange = onCardOpacityChange
-        )
-
-        LabeledExpressiveSlider(
-            title = "Прозрачность дока",
-            valueText = "${(dockOpacity * 100).roundToInt()}%",
-            value = dockOpacity,
-            valueRange = 0.35f..1f,
-            valueLabel = { "${(it * 100).roundToInt()}%" },
-            onValueChange = onDockOpacityChange
-        )
-
-        val isBlurEnabled = blur > 0.5f
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .defaultMinSize(minHeight = 48.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .clickable { onBlurChange(if (isBlurEnabled) 0f else 12f) }
-                .padding(vertical = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Блюр под карточками",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text(
-                    text = if (isBlurEnabled) "Размытие под карточками: ${blur.roundToInt()} dp" else "Включить размытие фона под карточками",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Spacer(modifier = Modifier.width(12.dp))
-            ExpressiveSwitch(
-                checked = isBlurEnabled,
-                onCheckedChange = { enabled -> onBlurChange(if (enabled) 12f else 0f) }
-            )
-        }
-
-        AnimatedVisibility(
-            visible = isBlurEnabled && !isLiquidGlass,
-            enter = fadeIn() + expandVertically(),
-            exit = fadeOut() + shrinkVertically()
-        ) {
-            LabeledExpressiveSlider(
-                title = "Блюр под карточками",
-                valueText = "${blur.roundToInt()} dp",
-                value = blur,
-                valueRange = 0f..25f,
-                valueLabel = { "${it.roundToInt()}" },
-                onValueChange = onBlurChange
-            )
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .defaultMinSize(minHeight = 48.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .clickable { handleToggleLiquidGlass(!isLiquidGlass) }
-                .padding(vertical = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Жидкое стекло (iOS Liquid Glass)",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text(
-                    text = "Оптическое преломление AGSL по краям карточек, шапки и дока (работает с обоями и без)",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Spacer(modifier = Modifier.width(12.dp))
-            ExpressiveSwitch(
-                checked = isLiquidGlass,
-                onCheckedChange = handleToggleLiquidGlass
             )
         }
     }

@@ -1792,6 +1792,36 @@ fun SettingsScreen(
                                     Text("Разрешить точные будильники")
                                 }
                             }
+                            val isCheckingNow by viewModel.isCheckingNotificationsNow.collectAsState()
+                            val manualCheckStatus by viewModel.notifManualCheckStatus.collectAsState()
+                            val lastPollDiag = remember(manualCheckStatus, isCheckingNow) {
+                                val sm = ru.mesh.expressive.data.local.SessionManager(context)
+                                val ts = sm.marksNotifyLastPollMs
+                                val timeStr = if (ts > 0L) {
+                                    java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date(ts))
+                                } else null
+                                val summary = manualCheckStatus ?: sm.marksNotifyLastPollSummary
+                                when {
+                                    !summary.isNullOrBlank() && timeStr != null -> "Последняя проверка ($timeStr): $summary"
+                                    !summary.isNullOrBlank() -> summary
+                                    else -> "Фоновая проверка ещё не запускалась"
+                                }
+                            }
+                            Text(
+                                text = lastPollDiag,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            FilledTonalButton(
+                                onClick = { viewModel.checkNotificationsAndMarksNow(context) },
+                                enabled = !isCheckingNow,
+                                shape = PillShape,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(if (isCheckingNow) "Проверяем МЭШ..." else "Проверить оценки и пуши сейчас")
+                            }
                         }
                     }
                     ExpressiveSegmentedCard(index = 5, count = 6) {

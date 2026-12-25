@@ -969,6 +969,9 @@ class MeshRepository(val sessionManager: SessionManager) {
     private val _subjectSummaries = MutableStateFlow<List<SubjectSummary>>(emptyList())
     val subjectSummaries: StateFlow<List<SubjectSummary>> = _subjectSummaries.asStateFlow()
 
+    private val _lastMarksSyncMs = MutableStateFlow(0L)
+    val lastMarksSyncMs: StateFlow<Long> = _lastMarksSyncMs.asStateFlow()
+
     private val _gamificationProfile = MutableStateFlow(GamificationProfile())
     private var realCoinsCount: Int? = null
     val gamificationProfile: StateFlow<GamificationProfile> = _gamificationProfile.asStateFlow()
@@ -2663,20 +2666,74 @@ class MeshRepository(val sessionManager: SessionManager) {
                     val validMarks = finalMarks.filter { (!it.isPoint || it.isPointExpired) && it.effectiveValue in 2..5 }
                     val totalWeight = validMarks.sumOf { it.weight }
                     val avg = if (totalWeight > 0.0) validMarks.sumOf { it.effectiveValue * it.weight } / totalWeight else (subj.average?.replace(",", ".")?.toDoubleOrNull() ?: 0.0)
+                    val apiPeriods = subj.periods.orEmpty().mapIndexed { idx, p ->
+                        val pMarks = p.marks.orEmpty().map { m ->
+                            val rawStr = m.value?.trim() ?: ""
+                            val isPt = m.isPoint == true || !m.pointDate.isNullOrBlank() || rawStr.endsWith(".") || rawStr == "."
+                            val cleanStr = rawStr.removeSuffix(".").removeSuffix("*").trim()
+                            val cleanVal = cleanStr.toIntOrNull() ?: 0
+                            val isPtCorrected = rawStr.contains("*") || rawStr.endsWith("*")
+                            MarkItem(
+                                id = m.id?.toString() ?: "",
+                                subject = sName,
+                                subjectId = sId,
+                                value = cleanVal,
+                                rawValue = rawStr,
+                                isPoint = isPt,
+                                pointDate = m.pointDate,
+                                weight = m.weight ?: 1.0,
+                                date = m.date ?: "",
+                                topic = m.controlFormName ?: m.comment ?: "",
+                                isExam = m.isExam == true,
+                                controlFormName = m.controlFormName,
+                                comment = m.comment,
+                                createdAt = m.date,
+                                isPointCorrected = isPtCorrected,
+                                hasCorrection = isPtCorrected
+                            )
+                        }.distinctBy { it.id.ifBlank { "${it.date}_${it.rawValue}_${it.topic}" } }
+                        val pValid = pMarks.filter { (!it.isPoint || it.isPointExpired) && it.effectiveValue in 2..5 }
+                        val pWeight = pValid.sumOf { it.weight }
+                        val pAvg = if (pWeight > 0.0) {
+                            pValid.sumOf { it.effectiveValue * it.weight } / pWeight
+                        } else {
+                            p.value?.replace(",", ".")?.toDoubleOrNull()
+                                ?: 0.0
+                        }
+                        SubjectPeriodInfo(
+                            title = p.title?.takeIf { it.isNotBlank() } ?: "Период ${idx + 1}",
+                            average = pAvg,
+                            value = p.value ?: "",
+                            fixedValue = p.fixedValue?.trim()?.takeIf { it.isNotBlank() },
+                            startDate = p.startIso ?: "",
+                            endDate = p.endIso ?: "",
+                            count = pMarks.size,
+                            marks = pMarks
+                        )
+                    }
+                    val updatedPeriods = mergeFreshMarksIntoPeriods(
+                        prevPeriods = prev?.periods.orEmpty(),
+                        apiPeriods = apiPeriods,
+                        finalMarks = finalMarks,
+                        todayIso = java.time.LocalDate.now().toString()
+                    )
+                    val updatedFinalMark = apiPeriods.lastOrNull { !it.fixedValue.isNullOrBlank() }?.fixedValue
+                        ?: prev?.finalMark
                     SubjectSummary(
                         subject = sName,
                         subjectId = if (sId > 0L) sId else (prev?.subjectId ?: 0L),
                         averageMark = avg,
                         marks = finalMarks,
-                        periods = prev?.periods.orEmpty(),
+                        periods = updatedPeriods,
                         targetMark = prev?.targetMark ?: 4.60,
-                        finalMark = prev?.finalMark
+                        finalMark = updatedFinalMark
                     )
                 }
                 if (summaries.isNotEmpty()) {
                     val oldSummaries = _subjectSummaries.value
                     _subjectSummaries.value = summaries
                     sessionManager.cachedSubjectSummaries = summaries
+                    _lastMarksSyncMs.value = System.currentTimeMillis()
                     markOfflineCacheUpdated()
                     ru.mesh.expressive.MeshApplication.appContext?.let { ctx ->
                         ru.mesh.expressive.util.MarksNotificationManager.processDiffAndNotify(
@@ -2685,6 +2742,87 @@ class MeshRepository(val sessionManager: SessionManager) {
                     }
                 }
             }
+        }
+    }
+
+    /**
+     * Обновляет периоды предмета свежими оценками из refreshMarksOnly(), чтобы UI-экран
+     * «Оценки» (который рендерит оценки выбранного периода) мгновенно видел новые оценки.
+     */
+    internal fun mergeFreshMarksIntoPeriods(
+        prevPeriods: List<SubjectPeriodInfo>,
+        apiPeriods: List<SubjectPeriodInfo>,
+        finalMarks: List<MarkItem>,
+        todayIso: String
+    ): List<SubjectPeriodInfo> {
+        if (apiPeriods.isNotEmpty()) {
+            return apiPeriods.map { ap ->
+                val matchingPrev = prevPeriods.firstOrNull { pp ->
+                    (ap.startDate.isNotBlank() && pp.startDate == ap.startDate && pp.endDate == ap.endDate) ||
+                        pp.title.equals(ap.title, ignoreCase = true)
+                }
+                if (ap.marks.isNotEmpty() || matchingPrev == null) {
+                    ap
+                } else {
+                    ap.copy(
+                        marks = matchingPrev.marks,
+                        count = matchingPrev.marks.size,
+                        average = if (ap.average > 0.0) ap.average else matchingPrev.average,
+                        fixedValue = ap.fixedValue ?: matchingPrev.fixedValue
+                    )
+                }
+            }
+        }
+        if (prevPeriods.isEmpty()) return emptyList()
+        if (finalMarks.isEmpty()) return prevPeriods
+
+        fun normIso(raw: String?): String = raw.orEmpty().trim().substringBefore("T").take(10)
+        fun markKey(m: MarkItem): String = m.id.ifBlank { "${normIso(m.date)}_${m.rawValue}_${m.topic}" }
+
+        // Определяем индекс активного (текущего) периода на случай, если у оценки нет даты или дата за границей
+        val activeIdx = prevPeriods.indexOfFirst { p ->
+            val s = normIso(p.startDate)
+            val e = normIso(p.endDate)
+            s.length == 10 && e.length == 10 && todayIso >= s && todayIso <= e
+        }.takeIf { it >= 0 } ?: prevPeriods.lastIndex
+
+        val existingKeys = prevPeriods.flatMap { p -> p.marks.map { markKey(it) } }.toHashSet()
+        val freshByPeriod = MutableList(prevPeriods.size) { idx ->
+            prevPeriods[idx].marks.associateBy { markKey(it) }.toMutableMap()
+        }
+
+        for (m in finalMarks) {
+            val key = markKey(m)
+            val mIso = normIso(m.date)
+            var matched = false
+            for (idx in prevPeriods.indices) {
+                val p = prevPeriods[idx]
+                val s = normIso(p.startDate)
+                val e = normIso(p.endDate)
+                val inRange = mIso.length == 10 && s.length == 10 && e.length == 10 && mIso >= s && mIso <= e
+                if (inRange) {
+                    freshByPeriod[idx][key] = m
+                    matched = true
+                }
+            }
+            if (!matched && key !in existingKeys) {
+                freshByPeriod[activeIdx][key] = m
+            }
+        }
+
+        return prevPeriods.mapIndexed { idx, p ->
+            val mergedMarks = freshByPeriod[idx].values.sortedWith(
+                compareByDescending<MarkItem> { it.createdAt ?: it.date }
+                    .thenByDescending { it.id.toLongOrNull() ?: 0L }
+            )
+            val valid = mergedMarks.filter { (!it.isPoint || it.isPointExpired) && it.effectiveValue in 2..5 }
+            val totalW = valid.sumOf { it.weight }
+            val newAvg = if (totalW > 0.0) {
+                valid.sumOf { it.effectiveValue * it.weight } / totalW
+            } else {
+                p.average
+            }
+            p.copy(marks = mergedMarks, count = mergedMarks.size, average = newAvg)
         }
     }
 

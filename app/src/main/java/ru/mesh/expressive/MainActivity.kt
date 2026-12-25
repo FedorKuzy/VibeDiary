@@ -312,6 +312,13 @@ class MainActivity : ComponentActivity() {
         }
 
         val sessionManager = SessionManager(applicationContext)
+        if (sessionManager.isLoggedIn && sessionManager.marksNotifyEnabled) {
+            runCatching {
+                ru.mesh.expressive.util.MarksNotificationManager.ensureChannels(applicationContext)
+                ru.mesh.expressive.util.ScheduleChangeNotificationHelper.ensureChannel(applicationContext)
+                ru.mesh.expressive.util.MarksNotificationManager.schedulePeriodicSync(applicationContext, sessionManager)
+            }
+        }
         val repository = MeshRepository(sessionManager)
 
         val imageHttpClient = okhttp3.OkHttpClient.Builder()
@@ -410,8 +417,17 @@ class MainActivity : ComponentActivity() {
             DisposableEffect(activityLifecycleOwner, mainViewModel) {
                 val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
                     when (event) {
-                        androidx.lifecycle.Lifecycle.Event.ON_RESUME ->
+                        androidx.lifecycle.Lifecycle.Event.ON_RESUME -> {
                             mainViewModel.setForegroundLiveAutoRefreshActive(true)
+                            if (sessionManager.isLoggedIn && sessionManager.marksNotifyEnabled) {
+                                runCatching {
+                                    ru.mesh.expressive.util.MarksNotificationManager.schedulePeriodicSync(
+                                        applicationContext,
+                                        sessionManager
+                                    )
+                                }
+                            }
+                        }
                         androidx.lifecycle.Lifecycle.Event.ON_PAUSE ->
                             mainViewModel.setForegroundLiveAutoRefreshActive(false)
                         else -> Unit
@@ -437,7 +453,7 @@ class MainActivity : ComponentActivity() {
                     wallpaperAccentArgb = wallpaperAccentArgb,
                     translucentCards = isTranslucentCards || liquidGlassEnabled,
                     cardAlpha = if (liquidGlassEnabled) cardOpacity.coerceAtMost(0.42f) else cardOpacity,
-                    hasWallpaper = !wallpaperPath.isNullOrBlank() || isTranslucentCards || liquidGlassEnabled,
+                    hasWallpaper = !wallpaperPath.isNullOrBlank(),
                     cornerScale = cardCornerScale,
                     fontId = appFontId,
                     fontScale = appFontScale,
@@ -482,13 +498,6 @@ class MainActivity : ComponentActivity() {
                                         dimAlpha = wallpaperDim,
                                         blurRadius = wallpaperBlur,
                                         isDarkTheme = useDarkTheme
-                                    )
-                                } else if (isTranslucentCards || liquidGlassEnabled) {
-                                    ru.mesh.expressive.ui.components.GlassAmbientBackdrop(
-                                        isDarkTheme = useDarkTheme,
-                                        primaryColor = MaterialTheme.colorScheme.primary,
-                                        tertiaryColor = MaterialTheme.colorScheme.tertiary,
-                                        modifier = Modifier.fillMaxSize()
                                     )
                                 }
                                 MeshMainApp(

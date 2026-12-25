@@ -228,12 +228,14 @@ class CdzAutoFinishService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val prefix = if (_isAiHumanTimer.value) "ИИ-таймер ЦДЗ" else "Таймер ЦДЗ"
-        return Notification.Builder(this, CHANNEL_TIMER_ID)
+        val formattedTime = formatTimerDuration(seconds)
+        val builder = Notification.Builder(this, CHANNEL_TIMER_ID)
             .setSmallIcon(R.drawable.ic_notification_small)
-            .setContentTitle("$prefix: ${formatTimerDuration(seconds)}")
+            .setContentTitle("$prefix: $formattedTime")
             .setContentText("$label — автозавершение активно в фоне")
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setCategory(Notification.CATEGORY_PROGRESS)
             .setContentIntent(buildOpenAppPendingIntent())
             .addAction(
@@ -243,20 +245,42 @@ class CdzAutoFinishService : Service() {
                     cancelPendingIntent
                 ).build()
             )
-            .build()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+        }
+        applyPromotedLiveUpdate(builder, "ЦДЗ $formattedTime")
+        return builder.build()
     }
 
     private fun buildFinishingNotification(testTitle: String): Notification {
         val label = if (testTitle.isNotBlank()) testTitle else "Тест ЦДЗ"
-        return Notification.Builder(this, CHANNEL_TIMER_ID)
+        val builder = Notification.Builder(this, CHANNEL_TIMER_ID)
             .setSmallIcon(R.drawable.ic_notification_small)
             .setContentTitle("Завершаем ЦДЗ...")
             .setContentText("$label — нажимаем кнопки завершения")
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setProgress(0, 0, true)
             .setContentIntent(buildOpenAppPendingIntent())
-            .build()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+        }
+        applyPromotedLiveUpdate(builder, "Сдача ЦДЗ")
+        return builder.build()
+    }
+
+    private fun applyPromotedLiveUpdate(builder: Notification.Builder, chipText: String) {
+        if (Build.VERSION.SDK_INT >= 36) {
+            runCatching {
+                builder.javaClass.getMethod("setRequestPromotedOngoing", Boolean::class.javaPrimitiveType)
+                    .invoke(builder, true)
+            }
+            runCatching {
+                builder.javaClass.getMethod("setShortCriticalText", String::class.java)
+                    .invoke(builder, chipText.take(12))
+            }
+        }
     }
 
     private fun buildOpenAppPendingIntent(): PendingIntent {
@@ -306,7 +330,7 @@ class CdzAutoFinishService : Service() {
     }
 
     companion object {
-        private const val CHANNEL_TIMER_ID = "cdz_auto_finish_timer"
+        private const val CHANNEL_TIMER_ID = "cdz_auto_finish_timer_v2"
         private const val CHANNEL_RESULT_ID = "cdz_auto_finish_result"
         private const val NOTIF_FOREGROUND_ID = 4101
         private const val NOTIF_RESULT_ID = 4102
@@ -437,9 +461,11 @@ class CdzAutoFinishService : Service() {
                     NotificationChannel(
                         CHANNEL_TIMER_ID,
                         "Таймер автозавершения ЦДЗ",
-                        NotificationManager.IMPORTANCE_LOW
+                        NotificationManager.IMPORTANCE_DEFAULT
                     ).apply {
-                        description = "Поддерживает работу таймера автозавершения ЦДЗ в фоне"
+                        description = "Показывает живой таймер автозавершения ЦДЗ в статус-баре"
+                        setSound(null, null)
+                        enableVibration(false)
                         setShowBadge(false)
                     }
                 )

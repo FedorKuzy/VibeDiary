@@ -1411,7 +1411,7 @@ class CdzBackgroundSolveService : Service() {
     }
 
     companion object {
-        const val CHANNEL_BG_ID = "cdz_magic_bg_channel"
+        const val CHANNEL_BG_ID = "cdz_magic_bg_channel_v2"
         const val ACTION_OPEN_CDZ_STATS = "ru.mesh.vibediary.ACTION_OPEN_CDZ_STATS"
         const val ACTION_SUBMIT_CLIPBOARD_FROM_NOTIFICATION = "ru.mesh.vibediary.ACTION_SUBMIT_CLIPBOARD_FROM_NOTIFICATION"
         private const val CHANNEL_SUMMARY_ID = "cdz_magic_bg_summary_channel"
@@ -2102,9 +2102,11 @@ class CdzBackgroundSolveService : Service() {
                     NotificationChannel(
                         CHANNEL_BG_ID,
                         "Коллажи и сдача ЦДЗ (фон)",
-                        NotificationManager.IMPORTANCE_LOW,
+                        NotificationManager.IMPORTANCE_DEFAULT,
                     ).apply {
-                        description = "Поэтапный прогресс сборки коллажей и сдачи ответов ЦДЗ в фоне"
+                        description = "Показывает прогресс сборки коллажей и сдачи ответов ЦДЗ в статус-баре"
+                        setSound(null, null)
+                        enableVibration(false)
                         setShowBadge(false)
                     },
                 )

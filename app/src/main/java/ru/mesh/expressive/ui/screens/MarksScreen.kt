@@ -133,6 +133,7 @@ fun MarksScreen(viewModel: MeshMainViewModel) {
     val weekSchedule by viewModel.weekSchedule.collectAsState()
     val attendance by viewModel.attendance.collectAsState()
     val isRefreshing by viewModel.isRefreshing.collectAsState()
+    val lastMarksSyncMs by viewModel.lastMarksSyncMs.collectAsState()
     val viewMode by viewModel.marksViewMode.collectAsState()
     val showWeightedGpa by viewModel.showWeightedGpa.collectAsState()
 
@@ -735,6 +736,39 @@ fun MarksScreen(viewModel: MeshMainViewModel) {
                                         shape = PillShape
                                     )
                                 }
+
+                                val syncTimeText = remember(lastMarksSyncMs) {
+                                    if (lastMarksSyncMs > 0L) {
+                                        java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
+                                            .format(java.util.Date(lastMarksSyncMs))
+                                    } else {
+                                        null
+                                    }
+                                }
+                                FilterChip(
+                                    selected = false,
+                                    onClick = { viewModel.refreshMarksSilentlyNow() },
+                                    label = {
+                                        Text(
+                                            text = when {
+                                                isRefreshing -> "Обновляем..."
+                                                syncTimeText != null -> "Live · $syncTimeText"
+                                                else -> "Обновить"
+                                            },
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Sync,
+                                            contentDescription = "Обновить оценки",
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    },
+                                    shape = PillShape
+                                )
 
                                 if (hiddenSubjectsCount > 0) {
                                     FilterChip(

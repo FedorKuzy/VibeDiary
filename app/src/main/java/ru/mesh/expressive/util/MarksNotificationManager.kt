@@ -260,6 +260,7 @@ object MarksNotificationManager {
             quietHoursEnabled = sessionManager.marksNotifyQuietHours
         )
         val intervalMs = effectiveMin * 60_000L
+        sessionManager.marksNotifyNextAlarmMs = System.currentTimeMillis() + intervalMs
 
         val triggerAt = SystemClock.elapsedRealtime() + intervalMs
         val canExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -1588,12 +1589,20 @@ object MarksNotificationManager {
      * (без скачивания всего дневника, с обогащением средним баллом активного периода,
      * сдвигом рейтинга, гистограммой класса за работу и полным мониторингом всех событий МЭШ)
      */
-    fun pollNotificationsSearch(context: Context, sessionManager: SessionManager) {
+    fun pollNotificationsSearch(
+        context: Context,
+        sessionManager: SessionManager,
+        forceBypassGap: Boolean = false
+    ) {
         if (!sessionManager.marksNotifyEnabled) return
         val nowMs = System.currentTimeMillis()
-        if (nowMs < notificationsSearchBackoffUntilMs) return
-        if (nowMs - lastPollSuccessMs in 0 until MIN_POLL_GAP_MS) return
-        if (ru.mesh.expressive.data.remote.MeshAntiFraudGuard.isRateLimited()) return
+        if (!forceBypassGap && nowMs < notificationsSearchBackoffUntilMs) return
+        if (!forceBypassGap && nowMs - lastPollSuccessMs in 0 until MIN_POLL_GAP_MS) return
+        if (ru.mesh.expressive.data.remote.MeshAntiFraudGuard.isRateLimited()) {
+            sessionManager.marksNotifyLastPollMs = nowMs
+            sessionManager.marksNotifyLastPollSummary = "Пауза антифрода МЭШ"
+            return
+        }
         val token = sessionManager.authToken?.takeIf { it.isNotBlank() } ?: return
         val studentId = sessionManager.studentId.takeIf { it > 0L } ?: return
         val profileId = sessionManager.profileId
@@ -1623,6 +1632,7 @@ object MarksNotificationManager {
                     .addHeader("Auth-Token", authToken)
                     .addHeader("Profile-Id", profileId)
                     .addHeader("X-Mes-Subsystem", region.mesSubsystem)
+                    .addHeader("client-type", "diary-mobile")
                     .build()
                 val req = ru.mesh.expressive.data.remote.MeshNetworkClient.applyRegionAndAuthHeaders(
                     request = baseReq,
@@ -1639,6 +1649,8 @@ object MarksNotificationManager {
                 notificationsSearchBackoffUntilMs = System.currentTimeMillis() +
                     ru.mesh.expressive.data.remote.MeshAntiFraudGuard.HARD_BLOCK_COOLDOWN_MS
                 ru.mesh.expressive.data.remote.MeshAntiFraudGuard.recordRateLimit(null)
+                sessionManager.marksNotifyLastPollMs = System.currentTimeMillis()
+                sessionManager.marksNotifyLastPollSummary = "HTTP $code (ограничение МЭШ)"
                 RegionDiagnosticsLog.log(
                     "ANTIFRAUD",
                     "notifications/search HTTP $code suspicious/429 (rgn=${region.rgn}), backoff 60m"
@@ -1657,7 +1669,8 @@ object MarksNotificationManager {
                     )
                 }.getOrNull()
                 if (!refreshed.isNullOrBlank()) {
-                    val retried = executeSearch(refreshed)
+                    currentToken = ru.mesh.expressive.data.local.TokenUtils.normalizeRawToken(refreshed)
+                    val retried = executeSearch(currentToken)
                     code = retried.first
                     body = retried.second
                 }
@@ -1666,13 +1679,21 @@ object MarksNotificationManager {
                 (code == 500 && body.contains("BAD_GATEWAY", ignoreCase = true))
             ) {
                 notificationsSearchBackoffUntilMs = System.currentTimeMillis() + NOTIFICATIONS_SEARCH_BACKOFF_MS
+                sessionManager.marksNotifyLastPollMs = System.currentTimeMillis()
+                sessionManager.marksNotifyLastPollSummary = "HTTP $code • резервная проверка оценок"
                 RegionDiagnosticsLog.log(
                     "NOTIFICATIONS",
                     "notifications/search HTTP $code (rgn=${region.rgn}), backoff 10m"
                 )
+                pollMarksShortFallback(context, sessionManager, client, currentToken, profileId, studentId)
                 return
             }
-            if (code !in 200..299 || body.isBlank()) return
+            if (code !in 200..299 || body.isBlank()) {
+                sessionManager.marksNotifyLastPollMs = System.currentTimeMillis()
+                sessionManager.marksNotifyLastPollSummary = "HTTP $code • резервная проверка оценок"
+                pollMarksShortFallback(context, sessionManager, client, currentToken, profileId, studentId)
+                return
+            }
             notificationsSearchBackoffUntilMs = 0L
             lastPollSuccessMs = System.currentTimeMillis()
 
@@ -2073,10 +2094,31 @@ object MarksNotificationManager {
                     sessionManager.marksNotifyBaselineInitialized = true
                 }
             }
-            if (isInitialBaseline) return
+            sessionManager.marksNotifyLastPollMs = System.currentTimeMillis()
+            if (isInitialBaseline) {
+                sessionManager.marksNotifyLastPollSummary = "HTTP 200 • база инициализирована (${arr.size()} событий)"
+                return
+            }
 
-            if (eventsToShow.isNotEmpty() && hasNotificationPermission(context) && !isQuietHoursNow(sessionManager)) {
+            val permOk = hasNotificationPermission(context)
+            val quietNow = isQuietHoursNow(sessionManager)
+            sessionManager.marksNotifyLastPollSummary = when {
+                !permOk -> "HTTP 200 • нет разрешения на уведомления"
+                quietNow && eventsToShow.isNotEmpty() -> "HTTP 200 • тихие часы (новых: ${eventsToShow.size})"
+                eventsToShow.isNotEmpty() -> "HTTP 200 • отправлено пушей: ${eventsToShow.size}"
+                else -> "HTTP 200 • новых событий нет (${arr.size()} в ленте)"
+            }
+
+            if (eventsToShow.isNotEmpty() && permOk && !quietNow) {
                 deliverMarkNotifications(context, eventsToShow.take(8))
+            }
+
+            // Если в ленте есть новые события оценок (или по расписанию принудительной проверки),
+            // обновляем локальный кэш оценок в фоне, чтобы при открытии дневника они уже были видны.
+            if (eventsToShow.any { it.openTab == "MARKS" } || forceBypassGap) {
+                runCatching {
+                    pollMarksShortFallback(context, sessionManager, client, currentToken, profileId, studentId)
+                }
             }
 
             try {
@@ -2085,9 +2127,149 @@ object MarksNotificationManager {
                     .ifBlank { ru.mesh.expressive.data.local.TokenUtils.normalizeRawToken(token) }
                 pollClassmateBirthdays(context, sessionManager, sharedBaseHttpClient, latestToken, profileId)
             } catch (_: Exception) {}
-        } catch (_: Exception) {
+        } catch (t: Exception) {
+            sessionManager.marksNotifyLastPollMs = System.currentTimeMillis()
+            sessionManager.marksNotifyLastPollSummary = "Ошибка сети: ${t.javaClass.simpleName}"
         } finally {
             pollInFlight.set(false)
+        }
+    }
+
+    /**
+     * Резервный фоновый опрос `/api/family/mobile/v1/subject_marks/for_student`:
+     * срабатывает при ошибке `notifications/search` или при приходе новых оценок,
+     * обновляет `cachedSubjectSummaries` и при необходимости запускает `processDiffAndNotify`.
+     */
+    private fun pollMarksShortFallback(
+        context: Context,
+        sessionManager: SessionManager,
+        client: OkHttpClient,
+        authToken: String,
+        profileId: String,
+        studentId: Long
+    ) {
+        if (authToken.isBlank() || studentId <= 0L) return
+        val region = sessionManager.getActiveRegion()
+        if (region.isGosuslugiProvider) return
+        runCatching {
+            val baseReq = Request.Builder()
+                .url("https://school.mos.ru/api/family/mobile/v1/subject_marks/for_student?student_id=$studentId")
+                .get()
+                .addHeader("Authorization", "Bearer $authToken")
+                .addHeader("Auth-Token", authToken)
+                .addHeader("Profile-Id", profileId)
+                .addHeader("X-Mes-Subsystem", region.mesSubsystem)
+                .addHeader("client-type", "diary-mobile")
+                .addHeader("Cache-Control", "no-cache")
+                .build()
+            val req = ru.mesh.expressive.data.remote.MeshNetworkClient.applyRegionAndAuthHeaders(
+                request = baseReq,
+                region = region,
+                collegeRoleId = ru.mesh.expressive.data.remote.RegionRegistry.collegeRoleId
+            )
+            val body = client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                resp.body?.string()?.takeIf { it.isNotBlank() }
+            } ?: return@runCatching
+
+            val root = JsonParser.parseString(body).asJsonObject
+            val payload = root.get("payload")?.takeIf { it.isJsonArray }?.asJsonArray ?: return@runCatching
+            val oldSummaries = sessionManager.cachedSubjectSummaries.orEmpty()
+            val oldMap = oldSummaries.associateBy { it.subject }
+            val todayIso = LocalDate.now().toString()
+            val updated = mutableListOf<SubjectSummary>()
+            for (el in payload) {
+                if (!el.isJsonObject) continue
+                val subjObj = el.asJsonObject
+                val sName = subjObj.get("subject_name")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty()
+                if (sName.isBlank()) continue
+                val sId = subjObj.get("subject_id")?.takeIf { !it.isJsonNull }?.let { runCatching { it.asLong }.getOrNull() } ?: 0L
+                val prev = oldMap[sName]
+                val marksArr = subjObj.get("marks")?.takeIf { it.isJsonArray }?.asJsonArray
+                val mapped = mutableListOf<MarkItem>()
+                marksArr?.forEach { mEl ->
+                    if (!mEl.isJsonObject) return@forEach
+                    val m = mEl.asJsonObject
+                    val rawStr = m.get("value")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty()
+                    val pointDate = m.get("point_date")?.takeIf { !it.isJsonNull }?.asString?.trim()
+                    val isPt = (m.get("is_point")?.takeIf { !it.isJsonNull }?.let { runCatching { it.asBoolean }.getOrDefault(false) } == true) ||
+                        !pointDate.isNullOrBlank() || rawStr.endsWith(".") || rawStr == "."
+                    val cleanVal = rawStr.removeSuffix(".").removeSuffix("*").trim().toIntOrNull() ?: 0
+                    val isPtCorrected = rawStr.contains("*")
+                    mapped.add(
+                        MarkItem(
+                            id = m.get("id")?.takeIf { !it.isJsonNull }?.asString.orEmpty(),
+                            subject = sName,
+                            subjectId = sId,
+                            value = cleanVal,
+                            rawValue = rawStr,
+                            isPoint = isPt,
+                            pointDate = pointDate,
+                            weight = m.get("weight")?.takeIf { !it.isJsonNull }?.let { runCatching { it.asDouble }.getOrNull() } ?: 1.0,
+                            date = m.get("date")?.takeIf { !it.isJsonNull }?.asString.orEmpty(),
+                            topic = m.get("control_form_name")?.takeIf { !it.isJsonNull }?.asString
+                                ?: m.get("comment")?.takeIf { !it.isJsonNull }?.asString.orEmpty(),
+                            controlFormName = m.get("control_form_name")?.takeIf { !it.isJsonNull }?.asString,
+                            comment = m.get("comment")?.takeIf { !it.isJsonNull }?.asString,
+                            createdAt = m.get("date")?.takeIf { !it.isJsonNull }?.asString,
+                            isPointCorrected = isPtCorrected,
+                            hasCorrection = isPtCorrected
+                        )
+                    )
+                }
+                if (mapped.isEmpty() && prev != null) {
+                    updated.add(prev)
+                    continue
+                }
+                val prevMarks = prev?.marks.orEmpty()
+                val mappedIds = mapped.mapNotNull { it.id.takeIf(String::isNotBlank) }.toHashSet()
+                val minMappedDate = mapped.mapNotNull { it.date.substringBefore("T").trim().takeIf(String::isNotBlank) }.minOrNull()
+                val preservedOlder = prevMarks.filter { oldM ->
+                    val notInMapped = oldM.id.isBlank() || oldM.id !in mappedIds
+                    val oldDate = oldM.date.substringBefore("T").trim()
+                    notInMapped && (minMappedDate == null || (oldDate.isNotBlank() && oldDate < minMappedDate))
+                }
+                val finalMarks = (mapped + preservedOlder)
+                    .distinctBy { it.id.ifBlank { "${it.date}_${it.rawValue}_${it.topic}" } }
+                val valid = finalMarks.filter { (!it.isPoint || it.isPointExpired) && it.effectiveValue in 2..5 }
+                val totalW = valid.sumOf { it.weight }
+                val avg = if (totalW > 0.0) valid.sumOf { it.effectiveValue * it.weight } / totalW else (prev?.averageMark ?: 0.0)
+                val updatedPeriods = prev?.periods.orEmpty().map { p ->
+                    val s = p.startDate.trim().substringBefore("T").take(10)
+                    val e = p.endDate.trim().substringBefore("T").take(10)
+                    if (s.length == 10 && e.length == 10 && todayIso >= s && todayIso <= e) {
+                        val existing = p.marks.associateBy { it.id.ifBlank { "${it.date}_${it.rawValue}_${it.topic}" } }.toMutableMap()
+                        for (fm in finalMarks) {
+                            val d = fm.date.trim().substringBefore("T").take(10)
+                            if (d.length != 10 || (d >= s && d <= e)) {
+                                existing[fm.id.ifBlank { "${fm.date}_${fm.rawValue}_${fm.topic}" }] = fm
+                            }
+                        }
+                        val pm = existing.values.toList()
+                        val pv = pm.filter { (!it.isPoint || it.isPointExpired) && it.effectiveValue in 2..5 }
+                        val pw = pv.sumOf { it.weight }
+                        val pa = if (pw > 0.0) pv.sumOf { it.effectiveValue * it.weight } / pw else p.average
+                        p.copy(marks = pm, count = pm.size, average = pa)
+                    } else {
+                        p
+                    }
+                }
+                updated.add(
+                    SubjectSummary(
+                        subject = sName,
+                        subjectId = if (sId > 0L) sId else (prev?.subjectId ?: 0L),
+                        averageMark = avg,
+                        marks = finalMarks,
+                        periods = updatedPeriods,
+                        targetMark = prev?.targetMark ?: 4.60,
+                        finalMark = prev?.finalMark
+                    )
+                )
+            }
+            if (updated.isNotEmpty()) {
+                sessionManager.cachedSubjectSummaries = updated
+                processDiffAndNotify(context, sessionManager, oldSummaries, updated)
+            }
         }
     }
 

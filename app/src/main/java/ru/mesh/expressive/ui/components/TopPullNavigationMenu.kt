@@ -378,7 +378,7 @@ fun TopPullNavigationMenu(
     }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
-        val maxAllowedHeightDp = (maxHeight - 130.dp).coerceAtLeast(240.dp).coerceAtMost(maxHeight * 0.78f)
+        val maxAllowedHeightDp = (maxHeight - 96.dp).coerceAtLeast(240.dp).coerceAtMost(maxHeight * 0.86f)
 
         if (showScrim) {
             // Прозрачный кликабельный слой под верхним меню для закрытия по тапу вне меню
@@ -496,7 +496,7 @@ fun TopPullNavigationMenu(
                                 .then(scrollBottomModifier)
                                 .verticalScroll(scrollState)
                                 .padding(horizontal = 16.dp)
-                                .padding(bottom = 8.dp),
+                                .padding(bottom = 14.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             // Сетка плиток 2 в ряд
@@ -539,7 +539,20 @@ fun TopPullNavigationMenu(
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(6.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 2.dp, bottom = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(40.dp)
+                                    .height(4.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.34f))
+                            )
+                        }
             }
         }
         // Защитная непрозрачная шапка под статус-бар (только в обычном режиме без Liquid Glass)
