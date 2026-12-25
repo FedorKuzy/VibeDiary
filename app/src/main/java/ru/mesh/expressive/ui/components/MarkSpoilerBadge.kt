@@ -17,6 +17,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -79,7 +80,13 @@ fun MarkSpoilerWrapper(
         }
     }
 
-    val shape = RoundedCornerShape(14.dp)
+    val badgeStyle by ru.mesh.expressive.data.local.MarkBadgeStyleStore.state.collectAsState()
+    val shape = when (badgeStyle.shape) {
+        ru.mesh.expressive.data.local.MarkBadgeShapeStyle.ROUNDED -> RoundedCornerShape(13.dp)
+        ru.mesh.expressive.data.local.MarkBadgeShapeStyle.CIRCLE -> androidx.compose.foundation.shape.CircleShape
+        ru.mesh.expressive.data.local.MarkBadgeShapeStyle.COOKIE -> remember { ru.mesh.expressive.ui.theme.M3Cookie7Shape() }
+        ru.mesh.expressive.data.local.MarkBadgeShapeStyle.SQUIRCLE -> RoundedCornerShape(percent = 38)
+    }
     if (locallyRevealed && !isAnimatingReveal) {
         content()
         return
@@ -110,6 +117,20 @@ fun MarkSpoilerWrapper(
                             progress.snapTo((idx + 1).toFloat() / spins.size)
                             delay(42L + idx * 14L)
                         }
+                    }
+                    MarkSpoilerAnimation.LIQUID_RIPPLE -> {
+                        progress.animateTo(1f, animationSpec = tween(durationMillis = 580, easing = FastOutSlowInEasing))
+                    }
+                    MarkSpoilerAnimation.SHATTER -> {
+                        progress.animateTo(1f, animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing))
+                    }
+                    MarkSpoilerAnimation.GLITCH -> {
+                        progress.animateTo(1f, animationSpec = tween(durationMillis = 460, easing = LinearEasing))
+                    }
+                    MarkSpoilerAnimation.HEARTBEAT -> {
+                        progress.animateTo(0.45f, animationSpec = tween(durationMillis = 150))
+                        progress.animateTo(0.25f, animationSpec = tween(durationMillis = 100))
+                        progress.animateTo(1f, animationSpec = spring(dampingRatio = 0.55f, stiffness = 360f))
                     }
                 }
                 if (markValue == 5) {
@@ -261,6 +282,129 @@ fun MarkSpoilerWrapper(
                             fontWeight = FontWeight.Black,
                             fontSize = 18.sp,
                             color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
+                }
+            }
+
+            MarkSpoilerAnimation.LIQUID_RIPPLE -> {
+                val primaryRipple = MaterialTheme.colorScheme.primary
+                Box(
+                    modifier = Modifier.graphicsLayer {
+                        val sc = 0.78f + 0.22f * p
+                        scaleX = if (isAnimatingReveal) sc else 1f
+                        scaleY = if (isAnimatingReveal) sc else 1f
+                    }
+                ) {
+                    if (isAnimatingReveal && p > 0.28f) {
+                        content()
+                    } else {
+                        SpoilerCoverCard(symbol = "◎", subtitleColor = primaryRipple)
+                    }
+                }
+                if (isAnimatingReveal) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val center = Offset(size.width / 2f, size.height / 2f)
+                        val maxR = size.minDimension * 0.75f
+                        listOf(0f, 0.22f).forEach { lag ->
+                            val rp = ((p - lag) / (1f - lag)).coerceIn(0f, 1f)
+                            if (rp > 0f) {
+                                drawCircle(
+                                    color = primaryRipple.copy(alpha = (1f - rp) * 0.85f),
+                                    radius = maxR * rp,
+                                    center = center,
+                                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = (3.dp.toPx() * (1f - rp * 0.6f)).coerceAtLeast(1f))
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            MarkSpoilerAnimation.SHATTER -> {
+                content()
+                if (p < 0.99f) {
+                    val shardColor = MaterialTheme.colorScheme.surfaceContainerHighest
+                    val rimColor = MaterialTheme.colorScheme.primary.copy(alpha = (1f - p) * 0.75f)
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val halfW = size.width / 2f
+                        val halfH = size.height / 2f
+                        val spread = size.minDimension * 0.55f * p
+                        val alpha = (1f - p).coerceIn(0f, 1f)
+                        val offsets = listOf(
+                            Offset(-spread, -spread) to Offset(0f, 0f),
+                            Offset(spread, -spread) to Offset(halfW, 0f),
+                            Offset(-spread, spread) to Offset(0f, halfH),
+                            Offset(spread, spread) to Offset(halfW, halfH)
+                        )
+                        offsets.forEach { (shift, origin) ->
+                            drawRect(
+                                color = shardColor.copy(alpha = alpha),
+                                topLeft = origin + shift,
+                                size = androidx.compose.ui.geometry.Size(halfW, halfH)
+                            )
+                            drawRect(
+                                color = rimColor,
+                                topLeft = origin + shift,
+                                size = androidx.compose.ui.geometry.Size(halfW, halfH),
+                                style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.dp.toPx())
+                            )
+                        }
+                    }
+                    if (!isAnimatingReveal) {
+                        Text("◇", fontWeight = FontWeight.Black, fontSize = 18.sp, color = MaterialTheme.colorScheme.primary)
+                    }
+                }
+            }
+
+            MarkSpoilerAnimation.GLITCH -> {
+                val jitterX = if (isAnimatingReveal && p < 0.75f) {
+                    sin(p * 42.0).toFloat() * 6f * (1f - p)
+                } else 0f
+                Box(
+                    modifier = Modifier.graphicsLayer { translationX = jitterX }
+                ) {
+                    if (isAnimatingReveal && p > 0.45f) {
+                        content()
+                    } else {
+                        SpoilerCoverCard(symbol = "⚡", subtitleColor = Color(0xFF00E5FF))
+                    }
+                }
+                if (isAnimatingReveal && p < 0.85f) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val a = (1f - p / 0.85f).coerceIn(0f, 1f) * 0.55f
+                        drawRect(Color(0xFFFF1744).copy(alpha = a), topLeft = Offset(0f, size.height * p * 0.7f), size = size.copy(height = 4.dp.toPx()))
+                        drawRect(Color(0xFF00E5FF).copy(alpha = a), topLeft = Offset(0f, size.height * (1f - p * 0.8f)), size = size.copy(height = 3.dp.toPx()))
+                    }
+                }
+            }
+
+            MarkSpoilerAnimation.HEARTBEAT -> {
+                val scalePulse = when {
+                    !isAnimatingReveal -> 1f
+                    p < 0.5f -> 1f + 0.16f * (p / 0.5f)
+                    else -> 1.16f - 0.16f * ((p - 0.5f) / 0.5f)
+                }
+                Box(
+                    modifier = Modifier.graphicsLayer {
+                        scaleX = scalePulse
+                        scaleY = scalePulse
+                    }
+                ) {
+                    if (isAnimatingReveal && p >= 0.45f) {
+                        content()
+                    } else {
+                        SpoilerCoverCard(symbol = "♥", subtitleColor = Color(0xFFFF6E7F))
+                    }
+                }
+                if (isAnimatingReveal && p > 0.45f) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val halo = ((p - 0.45f) / 0.55f).coerceIn(0f, 1f)
+                        drawCircle(
+                            color = Color(0xFFFFD54F).copy(alpha = (1f - halo) * 0.7f),
+                            radius = size.minDimension * 0.62f * halo,
+                            center = Offset(size.width / 2f, size.height / 2f),
+                            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.5.dp.toPx())
                         )
                     }
                 }

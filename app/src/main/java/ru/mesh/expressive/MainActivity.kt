@@ -224,10 +224,10 @@ class MainActivity : ComponentActivity() {
         val pushSubj = intent?.getStringExtra(ru.mesh.expressive.util.MarksNotificationManager.EXTRA_DEEP_LINK_SUBJECT)
         val pushDate = intent?.getStringExtra(ru.mesh.expressive.util.MarksNotificationManager.EXTRA_DEEP_LINK_MARK_DATE)
         if (!pushTabName.isNullOrBlank() || pushMarkId != null) {
-            intent?.removeExtra("open_tab")
-            intent?.removeExtra(ru.mesh.expressive.util.MarksNotificationManager.EXTRA_DEEP_LINK_MARK_ID)
-            intent?.removeExtra(ru.mesh.expressive.util.MarksNotificationManager.EXTRA_DEEP_LINK_SUBJECT)
-            intent?.removeExtra(ru.mesh.expressive.util.MarksNotificationManager.EXTRA_DEEP_LINK_MARK_DATE)
+            intent.removeExtra("open_tab")
+            intent.removeExtra(ru.mesh.expressive.util.MarksNotificationManager.EXTRA_DEEP_LINK_MARK_ID)
+            intent.removeExtra(ru.mesh.expressive.util.MarksNotificationManager.EXTRA_DEEP_LINK_SUBJECT)
+            intent.removeExtra(ru.mesh.expressive.util.MarksNotificationManager.EXTRA_DEEP_LINK_MARK_DATE)
             if (vm.isLoggedIn) {
                 if (pushMarkId != null || (!pushSubj.isNullOrBlank() && pushTabName == "MARKS")) {
                     vm.openMarkDeepLink(pushMarkId, pushSubj, pushDate)
@@ -322,6 +322,7 @@ class MainActivity : ComponentActivity() {
         ru.mesh.expressive.data.local.VibeAdvancedSettingsStore.load(applicationContext)
         ru.mesh.expressive.data.local.MarkSpoilerStore.load(applicationContext)
         ru.mesh.expressive.data.local.FriendScheduleStore.load(applicationContext)
+        ru.mesh.expressive.data.local.MarkBadgeStyleStore.load(applicationContext)
 
         if (ru.mesh.expressive.worker.CdzEveningPlannerWorker.isEnabled(this)) {
             ru.mesh.expressive.worker.CdzEveningPlannerWorker.schedule(

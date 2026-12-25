@@ -892,7 +892,7 @@ fun SettingsScreen(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "6 готовых палитр в 1 касание + экспорт и импорт кода темы",
+                            text = "12 готовых палитр в 1 касание + экспорт и импорт кода темы",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -900,7 +900,7 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            AuroraThemePresets.presets.forEach { preset ->
+                            AuroraThemePresets.presets.take(8).forEach { preset ->
                                 Box(
                                     modifier = Modifier
                                         .size(14.dp)
@@ -921,6 +921,119 @@ fun SettingsScreen(
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(20.dp)
                     )
+                }
+            }
+        }
+
+        // Живое превью и стиль плашек оценок (v5.5.0)
+        item(key = "v55_mark_badge_studio") {
+            val badgeStyle by ru.mesh.expressive.data.local.MarkBadgeStyleStore.state.collectAsState()
+            val sampleMarks = remember {
+                listOf(
+                    ru.mesh.expressive.data.model.MarkItem(id = "p1", subject = "Алгебра", value = 5, rawValue = "5", weight = 2.0),
+                    ru.mesh.expressive.data.model.MarkItem(id = "p2", subject = "Физика", value = 4, rawValue = "4", weight = 1.0),
+                    ru.mesh.expressive.data.model.MarkItem(id = "p3", subject = "История", value = 3, rawValue = "3", weight = 1.0),
+                    ru.mesh.expressive.data.model.MarkItem(id = "p4", subject = "Химия", value = 0, rawValue = ".", isPoint = true, pointDate = "2099-12-31")
+                )
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                SettingsSectionHeader("Стиль оценок и живое превью")
+                ExpressiveSegmentedCard(index = 0, count = 1) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        // Мини-превью в реальном времени
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column {
+                                        Text("Алгебра", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                        Text("Живое превью стиля", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Text(
+                                        "4.67",
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.Black,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    sampleMarks.forEach { sm ->
+                                        ru.mesh.expressive.ui.components.ExpressiveMarkPlaque(
+                                            mark = sm,
+                                            size = 42.dp,
+                                            fontSize = 16.sp
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Text("Форма плашек оценок", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            ru.mesh.expressive.data.local.MarkBadgeShapeStyle.entries.forEach { shape ->
+                                FilterChip(
+                                    selected = badgeStyle.shape == shape,
+                                    onClick = { ru.mesh.expressive.data.local.MarkBadgeStyleStore.setShape(context, shape) },
+                                    label = { Text(shape.title) },
+                                    shape = PillShape
+                                )
+                            }
+                        }
+
+                        Text("Палитра оценок", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            ru.mesh.expressive.data.local.MarkColorPaletteStyle.entries.forEach { pal ->
+                                FilterChip(
+                                    selected = badgeStyle.palette == pal,
+                                    onClick = { ru.mesh.expressive.data.local.MarkBadgeStyleStore.setPalette(context, pal) },
+                                    label = { Text(pal.title) },
+                                    shape = PillShape
+                                )
+                            }
+                        }
+
+                        SettingsToggleRow(
+                            icon = Icons.Rounded.BorderAll,
+                            title = "Тонкая обводка плашек",
+                            subtitle = "Добавляет аккуратный контур вокруг оценок в классической палитре",
+                            isChecked = badgeStyle.showSubtleBorder,
+                            onCheckedChange = { ru.mesh.expressive.data.local.MarkBadgeStyleStore.setShowSubtleBorder(context, it) }
+                        )
+                        SettingsToggleRow(
+                            icon = Icons.Rounded.AutoAwesome,
+                            title = "Голографический блик на пятёрках",
+                            subtitle = "Мягкий перелив света по плашкам с оценкой «5»",
+                            isChecked = badgeStyle.shimmerOnFives,
+                            onCheckedChange = { ru.mesh.expressive.data.local.MarkBadgeStyleStore.setShimmerOnFives(context, it) }
+                        )
+                        SettingsToggleRow(
+                            icon = Icons.Rounded.Flare,
+                            title = "Живая пульсация активных точек",
+                            subtitle = "Мягкое дыхание янтарных точек, чтобы не забыть закрыть долг",
+                            isChecked = badgeStyle.pulseOnPoints,
+                            onCheckedChange = { ru.mesh.expressive.data.local.MarkBadgeStyleStore.setPulseOnPoints(context, it) }
+                        )
+                    }
                 }
             }
         }
@@ -3468,7 +3581,9 @@ private fun SnowSettingsCard(
                     listOf(
                         "CIRCLE" to "Кругляшок",
                         "SNOWFLAKE" to "Снежинка",
-                        "RAIN" to "Дождь"
+                        "RAIN" to "Дождь",
+                        "SAKURA" to "Сакура",
+                        "SPARKLES" to "Искры"
                     )
                 }
                 val selectedShapeOption = shapeOptions.find { it.first == snowShape } ?: shapeOptions.first()
@@ -3481,6 +3596,8 @@ private fun SnowSettingsCard(
                         when (it.first) {
                             "SNOWFLAKE" -> Icons.Rounded.AcUnit
                             "RAIN" -> Icons.Rounded.WaterDrop
+                            "SAKURA" -> Icons.Rounded.Spa
+                            "SPARKLES" -> Icons.Rounded.AutoAwesome
                             else -> Icons.Rounded.Circle
                         }
                     },

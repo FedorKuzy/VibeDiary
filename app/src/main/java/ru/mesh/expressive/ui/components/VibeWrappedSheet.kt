@@ -230,11 +230,13 @@ private fun WrappedHeroSlide(summary: VibeWrappedSummary) {
             fontWeight = FontWeight.Bold,
             textAlign = TextAlign.Center
         )
-        Text(
+        OdometerNumberText(
             text = String.format(Locale.US, "%.2f", summary.overallAverage),
             color = Color.White,
-            fontSize = 68.sp,
-            fontWeight = FontWeight.Black
+            style = MaterialTheme.typography.displayLarge.copy(
+                fontSize = 68.sp,
+                fontWeight = FontWeight.Black
+            )
         )
         Text(
             text = "Средний балл • оценок: ${summary.totalMarks}",

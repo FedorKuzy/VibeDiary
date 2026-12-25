@@ -39,7 +39,9 @@ enum class SnowMode(val key: String) {
 enum class SnowShape(val key: String) {
     CIRCLE("CIRCLE"),
     SNOWFLAKE("SNOWFLAKE"),
-    RAIN("RAIN");
+    RAIN("RAIN"),
+    SAKURA("SAKURA"),
+    SPARKLES("SPARKLES");
 
     companion object {
         fun fromKey(key: String): SnowShape = entries.find { it.key == key } ?: CIRCLE
@@ -99,16 +101,27 @@ fun SnowfallOverlay(
 
     val isDarkTheme = surfaceColor.luminance() < 0.5f
     val baseSnowColor = remember(isDarkTheme, primaryColor, primaryContainerColor, shape) {
-        if (shape == SnowShape.RAIN) {
-            if (isDarkTheme) {
+        when (shape) {
+            SnowShape.RAIN -> if (isDarkTheme) {
                 lerp(Color(0xFF93C5FD), primaryColor, 0.30f)
             } else {
                 lerp(Color(0xFF3B82F6), primaryColor, 0.30f)
             }
-        } else if (isDarkTheme) {
-            lerp(Color.White, primaryContainerColor, 0.12f)
-        } else {
-            lerp(Color(0xFF7EB6FF), primaryColor, 0.35f)
+            SnowShape.SAKURA -> if (isDarkTheme) {
+                Color(0xFFFFA8C8)
+            } else {
+                Color(0xFFF06292)
+            }
+            SnowShape.SPARKLES -> if (isDarkTheme) {
+                lerp(Color(0xFFFFE082), primaryColor, 0.35f)
+            } else {
+                lerp(Color(0xFFFFB300), primaryColor, 0.40f)
+            }
+            else -> if (isDarkTheme) {
+                lerp(Color.White, primaryContainerColor, 0.12f)
+            } else {
+                lerp(Color(0xFF7EB6FF), primaryColor, 0.35f)
+            }
         }
     }
 
@@ -280,6 +293,8 @@ fun SnowfallOverlay(
         val sizeScale = if (mode == SnowMode.CUSTOM) currentCustomSize else 1f
         val isSnowflakeShape = currentShape == SnowShape.SNOWFLAKE
         val isRainShape = currentShape == SnowShape.RAIN
+        val isSakuraShape = currentShape == SnowShape.SAKURA
+        val isSparklesShape = currentShape == SnowShape.SPARKLES
 
         if (isRainShape) {
             for (i in 0 until activeCount) {
@@ -300,6 +315,28 @@ fun SnowfallOverlay(
                 drawLine(c, Offset(cx - flake.ax1, cy - flake.ay1), Offset(cx + flake.ax1, cy + flake.ay1), sw, StrokeCap.Round)
                 drawLine(c, Offset(cx - flake.ax2, cy - flake.ay2), Offset(cx + flake.ax2, cy + flake.ay2), sw, StrokeCap.Round)
                 drawLine(c, Offset(cx - flake.ax3, cy - flake.ay3), Offset(cx + flake.ax3, cy + flake.ay3), sw, StrokeCap.Round)
+            }
+        } else if (isSakuraShape) {
+            for (i in 0 until activeCount) {
+                val flake = flakes[i]
+                val r = flake.baseRadiusDp * sizeScale * pxPerDp * 1.55f
+                drawOval(
+                    color = flake.cachedColor,
+                    topLeft = Offset(flake.drawX - r, flake.drawY - r * 0.62f),
+                    size = androidx.compose.ui.geometry.Size(r * 2f, r * 1.24f)
+                )
+            }
+        } else if (isSparklesShape) {
+            for (i in 0 until activeCount) {
+                val flake = flakes[i]
+                val cx = flake.drawX
+                val cy = flake.drawY
+                val r = flake.baseRadiusDp * sizeScale * pxPerDp * 1.85f
+                val sw = (0.95f * sizeScale * pxPerDp).coerceAtLeast(1.0f)
+                val c = flake.cachedColor
+                drawLine(c, Offset(cx - r, cy), Offset(cx + r, cy), sw, StrokeCap.Round)
+                drawLine(c, Offset(cx, cy - r), Offset(cx, cy + r), sw, StrokeCap.Round)
+                drawCircle(c, radius = r * 0.28f, center = Offset(cx, cy))
             }
         } else {
             for (i in 0 until activeCount) {

@@ -1,6 +1,16 @@
 package ru.mesh.expressive.ui.components
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -17,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
@@ -181,18 +192,49 @@ fun ExpressiveMarkPlaque(
     val coroutineScope = rememberCoroutineScope()
     val scaleAnim = remember { Animatable(1f) }
 
-    val isDark = isSystemInDarkTheme()
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val badgeStyle by ru.mesh.expressive.data.local.MarkBadgeStyleStore.state.collectAsState()
     val isPt = mark.isPoint || !mark.pointDate.isNullOrBlank() || mark.rawValue.endsWith(".") || mark.rawValue == "."
     val isExpired = mark.isPointExpired
     val effVal = mark.effectiveValue
 
-    val (bgColor, textColor, borderColor) = getMarkPlaqueColors(
+    val (rawBg, rawText, rawBorder) = getMarkPlaqueColors(
         rawValue = mark.rawValue,
         numericValue = mark.value,
         isPoint = isPt,
         isExpired = isExpired,
         isDark = isDark
     )
+
+    val (bgColor, textColor, borderColor) = when (badgeStyle.palette) {
+        ru.mesh.expressive.data.local.MarkColorPaletteStyle.CLASSIC -> Triple(
+            rawBg,
+            rawText,
+            rawBorder ?: if (badgeStyle.showSubtleBorder) rawText.copy(alpha = 0.28f) else null
+        )
+        ru.mesh.expressive.data.local.MarkColorPaletteStyle.PASTEL -> Triple(
+            rawBg.copy(alpha = if (isDark) 0.58f else 0.72f),
+            rawText.copy(alpha = 0.92f),
+            rawText.copy(alpha = 0.18f)
+        )
+        ru.mesh.expressive.data.local.MarkColorPaletteStyle.NEON -> Triple(
+            if (isDark) rawText.copy(alpha = 0.16f) else rawBg,
+            rawText,
+            rawText.copy(alpha = if (isDark) 0.78f else 0.55f)
+        )
+        ru.mesh.expressive.data.local.MarkColorPaletteStyle.MONOCHROME -> Triple(
+            MaterialTheme.colorScheme.surfaceContainerHighest,
+            MaterialTheme.colorScheme.onSurface,
+            if (effVal == 5 || isExpired) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+        )
+    }
+
+    val resolvedShape = when (badgeStyle.shape) {
+        ru.mesh.expressive.data.local.MarkBadgeShapeStyle.ROUNDED -> RoundedCornerShape(cornerRadius)
+        ru.mesh.expressive.data.local.MarkBadgeShapeStyle.CIRCLE -> androidx.compose.foundation.shape.CircleShape
+        ru.mesh.expressive.data.local.MarkBadgeShapeStyle.COOKIE -> remember { ru.mesh.expressive.ui.theme.M3Cookie7Shape() }
+        ru.mesh.expressive.data.local.MarkBadgeShapeStyle.SQUIRCLE -> RoundedCornerShape(percent = 38)
+    }
 
     val displayVal = formatMarkBadgeText(
         rawValue = mark.rawValue,
@@ -212,18 +254,70 @@ fun ExpressiveMarkPlaque(
     val weightSuper = if (mark.weight > 1.0) formatWeightSuperscript(mark.weight) else ""
 
     val isCorrected = mark.isPointCorrected || mark.hasCorrection || mark.rawValue.contains("*")
+    val shouldShimmerFive = badgeStyle.liveAnimationsEnabled && badgeStyle.shimmerOnFives && !isPt && effVal == 5
+    val shouldPulsePoint = badgeStyle.liveAnimationsEnabled && badgeStyle.pulseOnPoints && isPt && !isExpired
+
+    val shimmerOffset = if (shouldShimmerFive) {
+        val inf = rememberInfiniteTransition(label = "five_shimmer")
+        inf.animateFloat(
+            initialValue = -1.4f,
+            targetValue = 2.6f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 2900, delayMillis = 1200, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "five_shimmer_x"
+        ).value
+    } else {
+        -2f
+    }
+
+    val pointPulseScale = if (shouldPulsePoint) {
+        val inf = rememberInfiniteTransition(label = "point_pulse")
+        inf.animateFloat(
+            initialValue = 0.96f,
+            targetValue = 1.04f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1350, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "point_pulse_s"
+        ).value
+    } else {
+        1f
+    }
 
     Surface(
         modifier = modifier
             .size(size)
             .graphicsLayer {
-                scaleX = scaleAnim.value
-                scaleY = scaleAnim.value
+                val combined = scaleAnim.value * pointPulseScale
+                scaleX = combined
+                scaleY = combined
             }
-            .clip(RoundedCornerShape(cornerRadius))
+            .clip(resolvedShape)
+            .drawWithContent {
+                drawContent()
+                if (shouldShimmerFive && shimmerOffset in -1.1f..2.1f) {
+                    val w = this.size.width
+                    val h = this.size.height
+                    val startX = w * shimmerOffset
+                    drawRect(
+                        brush = Brush.linearGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                Color.White.copy(alpha = if (isDark) 0.24f else 0.42f),
+                                Color.Transparent
+                            ),
+                            start = Offset(startX - w * 0.45f, 0f),
+                            end = Offset(startX + w * 0.45f, h)
+                        )
+                    )
+                }
+            }
             .privacyCategoryBlur(
                 category = ru.mesh.expressive.data.model.PrivacyMaskCategory.MARKS,
-                shape = RoundedCornerShape(cornerRadius),
+                shape = resolvedShape,
                 blurRadius = 9.dp
             )
             .pointerInput(onClick, motion.springEnabled) {
@@ -251,9 +345,14 @@ fun ExpressiveMarkPlaque(
                     )
                 }
             },
-        shape = RoundedCornerShape(cornerRadius),
+        shape = resolvedShape,
         color = bgColor,
-        border = borderColor?.let { BorderStroke(1.dp, it) }
+        border = borderColor?.let {
+            BorderStroke(
+                if (badgeStyle.palette == ru.mesh.expressive.data.local.MarkColorPaletteStyle.NEON) 1.5.dp else 1.dp,
+                it
+            )
+        }
     ) {
         Box(
             modifier = Modifier.fillMaxSize(),

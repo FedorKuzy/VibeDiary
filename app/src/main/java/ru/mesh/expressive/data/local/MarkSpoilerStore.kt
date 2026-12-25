@@ -12,7 +12,11 @@ enum class MarkSpoilerAnimation(val title: String, val subtitle: String) {
     FLIP_3D("3D-переворот", "Карточка крутится с пружиной"),
     CONFETTI("Конфетти", "Вспышка искр для хороших оценок"),
     FROST("Оттаивание", "Ледяное стекло растворяется"),
-    SLOT_ROLL("Барабан", "Цифры прокручиваются как рулетка")
+    SLOT_ROLL("Барабан", "Цифры прокручиваются как рулетка"),
+    LIQUID_RIPPLE("Волна стекла", "Расходящиеся оптические кольца"),
+    SHATTER("Осколки", "Стеклянная оболочка рассыпается"),
+    GLITCH("Неон-глитч", "Киберпанк RGB-вспышка"),
+    HEARTBEAT("Пульс + сияние", "Двойной удар сердца и золотой ореол")
 }
 
 enum class MarkSpoilerScope(val title: String, val subtitle: String) {
