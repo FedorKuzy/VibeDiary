@@ -362,6 +362,28 @@ object FocusTimerManager {
         )
         val elapsed = (live.totalSeconds - live.remainingSeconds).coerceIn(0, live.totalSeconds)
         val openAction = Notification.Action.Builder(null, "Расписание", openPi).build()
+        val qrIntent = Intent(context, MainActivity::class.java).apply {
+            action = MoskvenokQrScheduleStore.ACTION_OPEN_MOSKVENOK_QR
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val qrPi = PendingIntent.getActivity(
+            context,
+            7707,
+            qrIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val qrAction = Notification.Action.Builder(null, "QR Москвёнок", qrPi).build()
+        val marksIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra("open_tab", "MARKS")
+        }
+        val marksPi = PendingIntent.getActivity(
+            context,
+            7708,
+            marksIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val marksAction = Notification.Action.Builder(null, "Оценки", marksPi).build()
         return buildBestPromotedNotification(
             context = context,
             nm = nm,
@@ -372,7 +394,7 @@ object FocusTimerManager {
             progress = elapsed,
             targetEndEpochMs = live.endEpochMs,
             contentIntent = openPi,
-            actions = listOf(openAction)
+            actions = listOf(openAction, qrAction, marksAction)
         )
     }
 

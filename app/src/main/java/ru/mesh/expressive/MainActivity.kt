@@ -219,6 +219,25 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        val pushTabName = intent?.getStringExtra("open_tab")
+        val pushMarkId = intent?.getLongExtra(ru.mesh.expressive.util.MarksNotificationManager.EXTRA_DEEP_LINK_MARK_ID, 0L)?.takeIf { it > 0L }
+        val pushSubj = intent?.getStringExtra(ru.mesh.expressive.util.MarksNotificationManager.EXTRA_DEEP_LINK_SUBJECT)
+        val pushDate = intent?.getStringExtra(ru.mesh.expressive.util.MarksNotificationManager.EXTRA_DEEP_LINK_MARK_DATE)
+        if (!pushTabName.isNullOrBlank() || pushMarkId != null) {
+            intent?.removeExtra("open_tab")
+            intent?.removeExtra(ru.mesh.expressive.util.MarksNotificationManager.EXTRA_DEEP_LINK_MARK_ID)
+            intent?.removeExtra(ru.mesh.expressive.util.MarksNotificationManager.EXTRA_DEEP_LINK_SUBJECT)
+            intent?.removeExtra(ru.mesh.expressive.util.MarksNotificationManager.EXTRA_DEEP_LINK_MARK_DATE)
+            if (vm.isLoggedIn) {
+                if (pushMarkId != null || (!pushSubj.isNullOrBlank() && pushTabName == "MARKS")) {
+                    vm.openMarkDeepLink(pushMarkId, pushSubj, pushDate)
+                } else if (!pushTabName.isNullOrBlank()) {
+                    runCatching { MainTab.valueOf(pushTabName) }.getOrNull()?.let { tab ->
+                        if (tab != MainTab.AUTH) vm.selectTab(tab)
+                    }
+                }
+            }
+        }
         val uri = intent?.data ?: return
         if (uri.scheme == "dnevnik-mes" && uri.host == "open") {
             intent.data = null
@@ -290,7 +309,7 @@ class MainActivity : ComponentActivity() {
             MainTab.PORTFOLIO, MainTab.EXAMS -> if (region.isMoscowRegion && !region.isCollege) "/diary/portfolio" else "/"
             MainTab.RATING, MainTab.TOURNAMENTS, MainTab.CLASSMATES -> if (region.isMoscowRegion && !region.isCollege) "/diary/rating" else "/"
             MainTab.GIFTS -> if (region.isMoscowRegion && !region.isCollege) "/diary/rewards" else "/"
-            MainTab.CIRCLES, MainTab.SOFT_SKILLS, MainTab.WORKBOOK, MainTab.SCHOOL_MAP, MainTab.GRADEBOOK, MainTab.STUDENT_CARD, MainTab.EVENTS_FEED ->
+            MainTab.CIRCLES, MainTab.SOFT_SKILLS, MainTab.WORKBOOK, MainTab.SCHOOL_MAP, MainTab.FRIEND_SCHEDULE, MainTab.GRADEBOOK, MainTab.STUDENT_CARD, MainTab.EVENTS_FEED ->
                 if (region.isMoscowRegion && !region.isCollege) "/diary/home" else "/"
             MainTab.SETTINGS, MainTab.AUTH -> return null
         }
@@ -301,6 +320,8 @@ class MainActivity : ComponentActivity() {
         applyQrLockScreenModeIfNeeded(intent)
         enableEdgeToEdge()
         ru.mesh.expressive.data.local.VibeAdvancedSettingsStore.load(applicationContext)
+        ru.mesh.expressive.data.local.MarkSpoilerStore.load(applicationContext)
+        ru.mesh.expressive.data.local.FriendScheduleStore.load(applicationContext)
 
         if (ru.mesh.expressive.worker.CdzEveningPlannerWorker.isEnabled(this)) {
             ru.mesh.expressive.worker.CdzEveningPlannerWorker.schedule(
@@ -888,6 +909,7 @@ fun MeshMainApp(
             DrawerEntry(MainTab.MEALS, "Завтрак и обед", Icons.Rounded.Restaurant),
             DrawerEntry(MainTab.MOSKVENOK, "Карта «Москвёнок»", Icons.Rounded.CreditCard),
             DrawerEntry(MainTab.SCHOOL_MAP, "Карта школы", Icons.Rounded.Map),
+            DrawerEntry(MainTab.FRIEND_SCHEDULE, "Расписание друга", Icons.Rounded.Groups),
             DrawerEntry(MainTab.ATTENDANCE, "Посещаемость и ЕМИАС", Icons.Rounded.CheckCircle),
             DrawerEntry(MainTab.CLASSMATES, "Мой класс", Icons.Rounded.Groups),
             DrawerEntry(MainTab.CIRCLES, "Кружки и секции", Icons.Rounded.Explore),
@@ -1494,6 +1516,7 @@ fun MeshMainApp(
                             MainTab.SOFT_SKILLS -> "Учебные навыки"
                             MainTab.WORKBOOK -> "Электронная тетрадь"
                             MainTab.SCHOOL_MAP -> "Карта школы"
+MainTab.FRIEND_SCHEDULE -> "Расписание друга"
                             MainTab.RATING -> "Рейтинг"
                             MainTab.TOURNAMENTS -> "Звёздные турниры"
                             MainTab.ATTENDANCE -> "Посещаемость"
@@ -1806,6 +1829,7 @@ fun MeshMainApp(
                                                 MainTab.SOFT_SKILLS -> "Учебные навыки"
                                                 MainTab.WORKBOOK -> "Электронная тетрадь"
                                                 MainTab.SCHOOL_MAP -> "Карта школы"
+MainTab.FRIEND_SCHEDULE -> "Расписание друга"
                                                 MainTab.RATING -> "Рейтинг"
                                                 MainTab.TOURNAMENTS -> "Звёздные турниры"
                                                 MainTab.ATTENDANCE -> "Посещаемость"
@@ -2072,6 +2096,7 @@ fun MeshMainApp(
                             MainTab.SOFT_SKILLS -> SoftSkillsScreen(viewModel = viewModel)
                             MainTab.WORKBOOK -> WorkbookScreen(viewModel = viewModel)
                             MainTab.SCHOOL_MAP -> SchoolMapScreen(viewModel = viewModel)
+MainTab.FRIEND_SCHEDULE -> FriendScheduleScreen(viewModel = viewModel)
                             MainTab.RATING -> RatingScreen(viewModel = viewModel)
                             MainTab.TOURNAMENTS -> TournamentsScreen(viewModel = viewModel)
                             MainTab.ATTENDANCE -> AttendanceScreen(viewModel = viewModel)
@@ -2569,6 +2594,7 @@ private fun tabTitle(tab: MainTab): String = when (tab) {
     MainTab.SOFT_SKILLS -> "Учебные навыки"
     MainTab.WORKBOOK -> "Электронная тетрадь"
     MainTab.SCHOOL_MAP -> "Карта школы"
+MainTab.FRIEND_SCHEDULE -> "Расписание друга"
     MainTab.RATING -> "Рейтинг класса"
     MainTab.TOURNAMENTS -> "Звёздные турниры"
     MainTab.ATTENDANCE -> "Посещаемость и справки"
@@ -2604,6 +2630,7 @@ private fun TabScreenContent(
         MainTab.SOFT_SKILLS -> SoftSkillsScreen(viewModel = viewModel)
         MainTab.WORKBOOK -> WorkbookScreen(viewModel = viewModel)
         MainTab.SCHOOL_MAP -> SchoolMapScreen(viewModel = viewModel)
+MainTab.FRIEND_SCHEDULE -> FriendScheduleScreen(viewModel = viewModel)
         MainTab.RATING -> RatingScreen(viewModel = viewModel)
         MainTab.TOURNAMENTS -> TournamentsScreen(viewModel = viewModel)
         MainTab.ATTENDANCE -> AttendanceScreen(viewModel = viewModel)

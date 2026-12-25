@@ -1149,6 +1149,22 @@ class SessionManager(context: Context) {
         get() = prefs.getBoolean("live_lesson_status_enabled", false)
         set(value) = prefs.edit().putBoolean("live_lesson_status_enabled", value).apply()
 
+    var bellOffsetSeconds: Int
+        get() = prefs.getInt("bell_offset_seconds", 0).coerceIn(-300, 300)
+        set(value) = prefs.edit().putInt("bell_offset_seconds", value.coerceIn(-300, 300)).apply()
+
+    var cdzStaggeredInsertEnabled: Boolean
+        get() = prefs.getBoolean("cdz_staggered_insert_enabled", true)
+        set(value) = prefs.edit().putBoolean("cdz_staggered_insert_enabled", value).apply()
+
+    var cdzStaggeredDelaySec: Int
+        get() = prefs.getInt("cdz_staggered_delay_sec", 4).coerceIn(0, 30)
+        set(value) = prefs.edit().putInt("cdz_staggered_delay_sec", value.coerceIn(0, 30)).apply()
+
+    var lazyHiddenBlocksEnabled: Boolean
+        get() = prefs.getBoolean("lazy_hidden_blocks_enabled", true)
+        set(value) = prefs.edit().putBoolean("lazy_hidden_blocks_enabled", value).apply()
+
     var mealsLowBalanceThresholdRub: Int
         get() = prefs.getInt("meals_low_balance_rub", 100)
         set(value) = prefs.edit().putInt("meals_low_balance_rub", value.coerceAtLeast(0)).apply()

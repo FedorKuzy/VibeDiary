@@ -164,20 +164,28 @@ class LessonLiveService : Service() {
             val lessons: List<LessonScheduleItem> =
                 sessionManager.cachedWeekSchedule?.get(todayStr)?.takeIf { it.isNotEmpty() }
                     ?: sessionManager.cachedScheduleToday.orEmpty()
-            return computeActiveLessonStatusFromLessons(rawLessons = lessons, nowTime = nowTime)
+            val offsetSec = sessionManager.bellOffsetSeconds
+            return computeActiveLessonStatusFromLessons(
+                rawLessons = lessons,
+                nowTime = nowTime,
+                bellOffsetSeconds = offsetSec
+            )
         }
 
         internal fun computeActiveLessonStatusFromLessons(
             rawLessons: List<LessonScheduleItem>,
             nowTime: LocalTime = LocalTime.now(),
-            nowEpochMs: Long = System.currentTimeMillis()
+            nowEpochMs: Long = System.currentTimeMillis(),
+            bellOffsetSeconds: Int = 0
         ): LiveLessonStatus? {
             val lessons = rawLessons
                 .filter { !it.isCanceled && it.startTime.isNotBlank() && it.endTime.isNotBlank() }
                 .sortedBy { it.startTime }
 
             if (lessons.isEmpty()) return null
-            val nowSec = nowTime.toSecondOfDay()
+            val safeOffset = bellOffsetSeconds.coerceIn(-300, 300)
+            // Positive offset means school bell rings later than schedule; shift effective schedule forward.
+            val nowSec = nowTime.toSecondOfDay() - safeOffset
 
             val advSettings = VibeAdvancedSettingsStore.current()
             for (index in lessons.indices) {
@@ -227,9 +235,10 @@ class LessonLiveService : Service() {
             val nextReplaced = ScheduleChangeDetector.shouldShowReplacementBadgeInUi(nextLesson, advSettings)
             val roomSuffix = if (nextRoomClean.isNotBlank()) " • каб. $nextRoomClean" else ""
             val replaceSuffix = if (nextReplaced) " • Замена!" else ""
+            val offsetHint = if (safeOffset != 0) " (калибр. ${if (safeOffset > 0) "+" else ""}${safeOffset}с)" else ""
             return LiveLessonStatus(
                 title = "Перемена • след. ${nextLesson.subject}",
-                subtitle = "Через $remMin мин (${nextLesson.startTime})$roomSuffix$replaceSuffix",
+                subtitle = "Через $remMin мин (${nextLesson.startTime})$roomSuffix$replaceSuffix$offsetHint",
                 shortChip = "${remMin}м",
                 totalSeconds = rem.coerceAtLeast(300),
                 remainingSeconds = rem,

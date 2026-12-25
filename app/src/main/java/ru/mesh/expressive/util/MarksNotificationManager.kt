@@ -119,12 +119,18 @@ object MarksNotificationManager {
         val shortBody: String,
         val expandedBody: String = shortBody,
         val openTab: String = "MARKS",
-        val highPriority: Boolean = (channel == CHANNEL_UPDATES || channel == CHANNEL_MESH_EVENTS)
+        val highPriority: Boolean = (channel == CHANNEL_UPDATES || channel == CHANNEL_MESH_EVENTS),
+        val markId: Long? = null,
+        val subjectName: String? = null,
+        val markDateIso: String? = null
     )
 
     const val CHANNEL_UPDATES = "marks_updates"
     const val CHANNEL_ALERTS = "marks_alerts"
     const val CHANNEL_MESH_EVENTS = "mesh_events_push"
+    const val EXTRA_DEEP_LINK_MARK_ID = "deep_link_mark_id"
+    const val EXTRA_DEEP_LINK_SUBJECT = "deep_link_subject"
+    const val EXTRA_DEEP_LINK_MARK_DATE = "deep_link_mark_date"
     const val MIN_POLL_INTERVAL_MINUTES = 2
     const val OVERNIGHT_POLL_INTERVAL_MINUTES = 30
     private const val JOB_ID = 4201
@@ -1894,7 +1900,10 @@ object MarksNotificationManager {
                                     dedupKey = midKey ?: eventId,
                                     title = rich.title,
                                     shortBody = rich.shortBody,
-                                    expandedBody = rich.expandedBody
+                                    expandedBody = rich.expandedBody,
+                                    markId = markId.takeIf { it > 0L },
+                                    subjectName = subject,
+                                    markDateIso = markDateIso.ifBlank { todayKey }
                                 )
                             )
                         }
@@ -2102,6 +2111,28 @@ object MarksNotificationManager {
 
             val permOk = hasNotificationPermission(context)
             val quietNow = isQuietHoursNow(sessionManager)
+            if (cachedRankShift != null && cachedRankShift.delta != 0) {
+                val rankKey = "rank_shift_${todayKey}_${cachedRankShift.previousRank}_${cachedRankShift.currentRank}"
+                if (markSeen(rankKey)) {
+                    val dirLabel = if (cachedRankShift.delta > 0) {
+                        "Вы поднялись в рейтинге класса"
+                    } else {
+                        "Место в рейтинге класса изменилось"
+                    }
+                    val sign = if (cachedRankShift.delta > 0) "+${cachedRankShift.delta}" else "${cachedRankShift.delta}"
+                    eventsToShow.add(
+                        PendingMarkNotification(
+                            channel = CHANNEL_ALERTS,
+                            dedupKey = rankKey,
+                            title = "Рейтинг: #${cachedRankShift.previousRank} → #${cachedRankShift.currentRank} ($sign)",
+                            shortBody = dirLabel,
+                            expandedBody = "$dirLabel: с #${cachedRankShift.previousRank} на #${cachedRankShift.currentRank} место.",
+                            openTab = "RATING",
+                            highPriority = false
+                        )
+                    )
+                }
+            }
             sessionManager.marksNotifyLastPollSummary = when {
                 !permOk -> "HTTP 200 • нет разрешения на уведомления"
                 quietNow && eventsToShow.isNotEmpty() -> "HTTP 200 • тихие часы (новых: ${eventsToShow.size})"
@@ -2912,10 +2943,14 @@ object MarksNotificationManager {
             val intent = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
                 putExtra("open_tab", targetTab)
+                event.markId?.takeIf { it > 0L }?.let { putExtra(EXTRA_DEEP_LINK_MARK_ID, it) }
+                event.subjectName?.takeIf { it.isNotBlank() }?.let { putExtra(EXTRA_DEEP_LINK_SUBJECT, it) }
+                event.markDateIso?.takeIf { it.isNotBlank() }?.let { putExtra(EXTRA_DEEP_LINK_MARK_DATE, it) }
             }
+            val requestCode = ((event.dedupKey.hashCode() and 0x7FFFFFFF) % 4000) + 1000
             val pi = PendingIntent.getActivity(
                 context,
-                (targetTab.hashCode() and 0x7FFFFFFF) % 4000,
+                requestCode,
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )

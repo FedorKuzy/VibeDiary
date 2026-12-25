@@ -143,6 +143,7 @@ fun mainTabMeta(tab: MainTab): Triple<ImageVector, ImageVector, String> {
         MainTab.SOFT_SKILLS -> Triple(Icons.Rounded.Psychology, Icons.Rounded.Psychology, "Навыки")
         MainTab.WORKBOOK -> Triple(Icons.Rounded.AutoStories, Icons.Rounded.AutoStories, "Тетрадь")
         MainTab.SCHOOL_MAP -> Triple(Icons.Rounded.Map, Icons.Rounded.Map, "Карта школы")
+        MainTab.FRIEND_SCHEDULE -> Triple(Icons.Rounded.Groups, Icons.Rounded.Groups, "Расписание друга")
         MainTab.ATTENDANCE -> Triple(Icons.Rounded.CheckCircle, Icons.Rounded.CheckCircle, "Визиты")
         MainTab.MEALS -> Triple(Icons.Rounded.Restaurant, Icons.Rounded.Restaurant, "Питание")
         MainTab.MOSKVENOK -> Triple(Icons.Rounded.Badge, Icons.Rounded.Badge, "Москвёнок")

@@ -149,6 +149,11 @@ fun MarksScreen(viewModel: MeshMainViewModel) {
     val context = LocalContext.current
     val advSettings by VibeAdvancedSettingsStore.state.collectAsState()
     val subjectCustomization by SubjectCustomizationStore.state.collectAsState()
+    val spoilerState by ru.mesh.expressive.data.local.MarkSpoilerStore.state.collectAsState()
+    var showWrappedDialog by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        ru.mesh.expressive.data.local.MarkSpoilerStore.load(context)
+    }
     val markJournalEvents by MarksChangeLogStore.events.collectAsState()
     var showHiddenSubjects by remember { mutableStateOf(false) }
     var onlyWithoutAttestation by rememberSaveable { mutableStateOf(false) }
@@ -764,6 +769,53 @@ fun MarksScreen(viewModel: MeshMainViewModel) {
                                         Icon(
                                             imageVector = Icons.Rounded.Sync,
                                             contentDescription = "Обновить оценки",
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    },
+                                    shape = PillShape
+                                )
+
+                                FilterChip(
+                                    selected = false,
+                                    onClick = { showWrappedDialog = true },
+                                    label = {
+                                        Text(
+                                            text = "Wrapped",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.AutoAwesome,
+                                            contentDescription = "Итоги периода",
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    },
+                                    shape = PillShape
+                                )
+
+                                FilterChip(
+                                    selected = spoilerState.enabled,
+                                    onClick = {
+                                        ru.mesh.expressive.data.local.MarkSpoilerStore.setEnabled(
+                                            context,
+                                            !spoilerState.enabled
+                                        )
+                                    },
+                                    label = {
+                                        Text(
+                                            text = if (spoilerState.enabled) "Спойлер: вкл" else "Спойлер",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = if (spoilerState.enabled) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                            contentDescription = "Спойлер-режим оценок",
                                             modifier = Modifier.size(15.dp)
                                         )
                                     },
@@ -2025,6 +2077,14 @@ fun MarksScreen(viewModel: MeshMainViewModel) {
             isAntiStress = isAntiStress,
             onClear = { MarksChangeLogStore.clear(context) },
             onDismiss = { showMarksJournalSheet = false }
+        )
+    }
+
+    if (showWrappedDialog) {
+        ru.mesh.expressive.ui.components.VibeWrappedDialog(
+            subjects = displaySubjectSummaries,
+            periodLabel = selectedPeriod.title.ifBlank { "Текущий период" },
+            onDismiss = { showWrappedDialog = false }
         )
     }
 
@@ -3355,13 +3415,29 @@ fun SubjectMarksCard(
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Box {
-                                                ExpressiveMarkPlaque(
-                                                    mark = mark,
-                                                    size = 46.dp,
-                                                    fontSize = 16.sp,
-                                                    cornerRadius = 13.dp,
-                                                    onClick = if (onMarkClick != null) { { onMarkClick(mark) } } else null
-                                                )
+                                                val ctxSpoiler = LocalContext.current
+                                                val spState by ru.mesh.expressive.data.local.MarkSpoilerStore.state.collectAsState()
+                                                val isHiddenSpoiler = ru.mesh.expressive.data.local.MarkSpoilerStore.shouldHideMark(spState, mark)
+                                                ru.mesh.expressive.ui.components.MarkSpoilerWrapper(
+                                                    hidden = isHiddenSpoiler,
+                                                    animation = spState.animation,
+                                                    markValue = mark.effectiveValue,
+                                                    badgeSize = 46.dp,
+                                                    onReveal = {
+                                                        ru.mesh.expressive.data.local.MarkSpoilerStore.reveal(
+                                                            ctxSpoiler,
+                                                            ru.mesh.expressive.data.local.MarkSpoilerStore.canonicalKey(mark)
+                                                        )
+                                                    }
+                                                ) {
+                                                    ExpressiveMarkPlaque(
+                                                        mark = mark,
+                                                        size = 46.dp,
+                                                        fontSize = 16.sp,
+                                                        cornerRadius = 13.dp,
+                                                        onClick = if (onMarkClick != null) { { onMarkClick(mark) } } else null
+                                                    )
+                                                }
                                                 if (!mark.comment.isNullOrBlank()) {
                                                     Box(
                                                         modifier = Modifier
@@ -3441,13 +3517,29 @@ fun SubjectMarksCard(
                                     if (!mark.comment.isNullOrBlank()) {
                                         MarkCommentIndicator(modifier = Modifier.padding(end = 8.dp))
                                     }
-                                    ExpressiveMarkPlaque(
-                                        mark = mark,
-                                        size = 36.dp,
-                                        fontSize = 15.sp,
-                                        cornerRadius = 10.dp,
-                                        onClick = if (onMarkClick != null) { { onMarkClick(mark) } } else null
-                                    )
+                                    val ctxSpoilerRow = LocalContext.current
+                                    val spStateRow by ru.mesh.expressive.data.local.MarkSpoilerStore.state.collectAsState()
+                                    val isHiddenRow = ru.mesh.expressive.data.local.MarkSpoilerStore.shouldHideMark(spStateRow, mark)
+                                    ru.mesh.expressive.ui.components.MarkSpoilerWrapper(
+                                        hidden = isHiddenRow,
+                                        animation = spStateRow.animation,
+                                        markValue = mark.effectiveValue,
+                                        badgeSize = 36.dp,
+                                        onReveal = {
+                                            ru.mesh.expressive.data.local.MarkSpoilerStore.reveal(
+                                                ctxSpoilerRow,
+                                                ru.mesh.expressive.data.local.MarkSpoilerStore.canonicalKey(mark)
+                                            )
+                                        }
+                                    ) {
+                                        ExpressiveMarkPlaque(
+                                            mark = mark,
+                                            size = 36.dp,
+                                            fontSize = 15.sp,
+                                            cornerRadius = 10.dp,
+                                            onClick = if (onMarkClick != null) { { onMarkClick(mark) } } else null
+                                        )
+                                    }
                                 }
                             }
                         }

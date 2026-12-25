@@ -1505,6 +1505,142 @@ fun SettingsScreen(
 
         } // end STUDY
 
+        if (selectedSettingsTab.first == "STUDY") {
+            item(key = "v54_power_tools_card") {
+                val spoilerState by ru.mesh.expressive.data.local.MarkSpoilerStore.state.collectAsState()
+                val smV54 = remember { ru.mesh.expressive.data.local.SessionManager(context) }
+                var bellOffsetSec by remember { mutableStateOf(smV54.bellOffsetSeconds) }
+                var staggeredEnabled by remember { mutableStateOf(smV54.cdzStaggeredInsertEnabled) }
+                var staggeredDelaySec by remember { mutableStateOf(smV54.cdzStaggeredDelaySec) }
+                var lazyHidden by remember { mutableStateOf(smV54.lazyHiddenBlocksEnabled) }
+                var showPanicWebView by remember { mutableStateOf(false) }
+
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    SettingsSectionHeader("Vibe-фишки (v5.4)")
+                    ExpressiveSegmentedCard(index = 0, count = 5) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SettingsToggleRow(
+                                icon = Icons.Rounded.VisibilityOff,
+                                title = "Спойлер-режим оценок",
+                                subtitle = "Оценки скрыты до нажатия (5 анимаций раскрытия)",
+                                isChecked = spoilerState.enabled,
+                                onCheckedChange = {
+                                    ru.mesh.expressive.data.local.MarkSpoilerStore.setEnabled(context, it)
+                                }
+                            )
+                            AnimatedVisibility(visible = spoilerState.enabled) {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(
+                                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        ru.mesh.expressive.data.local.MarkSpoilerScope.entries.forEach { sc ->
+                                            FilterChip(
+                                                selected = spoilerState.scope == sc,
+                                                onClick = { ru.mesh.expressive.data.local.MarkSpoilerStore.setScope(context, sc) },
+                                                label = { Text(sc.title) },
+                                                shape = PillShape
+                                            )
+                                        }
+                                    }
+                                    Row(
+                                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        ru.mesh.expressive.data.local.MarkSpoilerAnimation.entries.forEach { anim ->
+                                            FilterChip(
+                                                selected = spoilerState.animation == anim,
+                                                onClick = { ru.mesh.expressive.data.local.MarkSpoilerStore.setAnimation(context, anim) },
+                                                label = { Text(anim.title) },
+                                                shape = PillShape
+                                            )
+                                        }
+                                    }
+                                    OutlinedButton(
+                                        onClick = { ru.mesh.expressive.data.local.MarkSpoilerStore.hideAllAgain(context) },
+                                        shape = PillShape,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text("Скрыть все оценки заново")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    ExpressiveSegmentedCard(index = 1, count = 5) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Калибровка школьного звонка (Now Bar)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "Сдвиг: ${if (bellOffsetSec > 0) "+" else ""}${bellOffsetSec} сек относительно расписания МЭШ",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Slider(
+                                value = bellOffsetSec.toFloat(),
+                                onValueChange = { v ->
+                                    val snapped = (v / 5f).roundToInt() * 5
+                                    bellOffsetSec = snapped.coerceIn(-300, 300)
+                                    smV54.bellOffsetSeconds = bellOffsetSec
+                                },
+                                valueRange = -180f..180f
+                            )
+                        }
+                    }
+                    ExpressiveSegmentedCard(index = 2, count = 5) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SettingsToggleRow(
+                                icon = Icons.Rounded.Timer,
+                                title = "Поэтапная вставка ответов ЦДЗ",
+                                subtitle = "Подставляет ответы по одному вопросу с паузой (натуральнее)",
+                                isChecked = staggeredEnabled,
+                                onCheckedChange = {
+                                    staggeredEnabled = it
+                                    smV54.cdzStaggeredInsertEnabled = it
+                                }
+                            )
+                            if (staggeredEnabled) {
+                                Text("Пауза между заданиями: ~$staggeredDelaySec сек", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Slider(
+                                    value = staggeredDelaySec.toFloat(),
+                                    onValueChange = { v ->
+                                        staggeredDelaySec = v.roundToInt().coerceIn(1, 20)
+                                        smV54.cdzStaggeredDelaySec = staggeredDelaySec
+                                    },
+                                    valueRange = 1f..20f
+                                )
+                            }
+                        }
+                    }
+                    ExpressiveSegmentedCard(index = 3, count = 5) {
+                        SettingsToggleRow(
+                            icon = Icons.Rounded.Bolt,
+                            title = "Ленивая загрузка скрытых разделов",
+                            subtitle = "Не запрашивает API скрытых блоков (пуши и оценки работают всегда)",
+                            isChecked = lazyHidden,
+                            onCheckedChange = {
+                                lazyHidden = it
+                                smV54.lazyHiddenBlocksEnabled = it
+                            }
+                        )
+                    }
+                    ExpressiveSegmentedCard(index = 4, count = 5) {
+                        SettingsActionRow(
+                            icon = Icons.Rounded.OpenInBrowser,
+                            title = "Резервный веб-МЭШ (Panic Mode)",
+                            subtitle = "Открыть school.mos.ru в приложении, если API временно сломан",
+                            onClick = { showPanicWebView = true }
+                        )
+                    }
+                }
+
+                if (showPanicWebView) {
+                    ru.mesh.expressive.ui.components.PanicModeWebViewDialog(
+                        onDismiss = { showPanicWebView = false }
+                    )
+                }
+            }
+        }
+
         if (selectedSettingsTab.first == "NOTIFICATIONS") {
         // 5.5. Section: Уведомления об оценках
         item {

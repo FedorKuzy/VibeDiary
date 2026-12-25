@@ -2,4 +2,12 @@
 <resources>
     <string name="shortcut_moskvenok_qr_short">QR «Москвёнок»</string>
     <string name="shortcut_moskvenok_qr_long">Открыть QR «Москвёнок»</string>
+    <string name="shortcut_marks_short">Оценки</string>
+    <string name="shortcut_marks_long">Открыть мои оценки</string>
+    <string name="shortcut_homework_short">ДЗ и ЦДЗ</string>
+    <string name="shortcut_homework_long">Открыть домашние задания и ЦДЗ</string>
+    <string name="shortcut_schedule_short">Расписание</string>
+    <string name="shortcut_schedule_long">Открыть расписание уроков</string>
+    <string name="shortcut_friends_short">Друзья</string>
+    <string name="shortcut_friends_long">Сравнить расписание с друзьями</string>
 </resources>

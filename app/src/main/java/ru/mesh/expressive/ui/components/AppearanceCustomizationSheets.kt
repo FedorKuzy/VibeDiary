@@ -2138,6 +2138,7 @@ fun buildAllDrawerTabs(
     add(MainTab.MEALS)
     if (includeMoskvenok) add(MainTab.MOSKVENOK)
     add(MainTab.SCHOOL_MAP)
+    add(MainTab.FRIEND_SCHEDULE)
     add(MainTab.ATTENDANCE)
     add(MainTab.CLASSMATES)
     if (!isGosuslugiProvider) add(MainTab.CIRCLES)

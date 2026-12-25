@@ -11,4 +11,52 @@
             android:targetPackage="ru.mesh.vibediary"
             android:targetClass="ru.mesh.expressive.MainActivity" />
     </shortcut>
+    <shortcut
+        android:shortcutId="open_marks"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher_round"
+        android:shortcutShortLabel="@string/shortcut_marks_short"
+        android:shortcutLongLabel="@string/shortcut_marks_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="dnevnik-mes://open?tab=MARKS"
+            android:targetPackage="ru.mesh.vibediary"
+            android:targetClass="ru.mesh.expressive.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="open_homework"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher_round"
+        android:shortcutShortLabel="@string/shortcut_homework_short"
+        android:shortcutLongLabel="@string/shortcut_homework_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="dnevnik-mes://open?tab=HOMEWORK"
+            android:targetPackage="ru.mesh.vibediary"
+            android:targetClass="ru.mesh.expressive.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="open_schedule"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher_round"
+        android:shortcutShortLabel="@string/shortcut_schedule_short"
+        android:shortcutLongLabel="@string/shortcut_schedule_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="dnevnik-mes://open?tab=SCHEDULE"
+            android:targetPackage="ru.mesh.vibediary"
+            android:targetClass="ru.mesh.expressive.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="open_friends"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher_round"
+        android:shortcutShortLabel="@string/shortcut_friends_short"
+        android:shortcutLongLabel="@string/shortcut_friends_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="dnevnik-mes://open?tab=FRIEND_SCHEDULE"
+            android:targetPackage="ru.mesh.vibediary"
+            android:targetClass="ru.mesh.expressive.MainActivity" />
+    </shortcut>
 </shortcuts>

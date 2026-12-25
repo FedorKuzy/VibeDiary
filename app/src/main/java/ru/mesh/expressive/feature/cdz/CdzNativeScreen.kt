@@ -240,10 +240,16 @@ fun CdzNativeScreen(
                     return@LaunchedEffect
                 }
 
-                magicBannerText = "Автосдача: сохраняем ответы (${injection.adjustedAnswers.size})..."
+                val smCdz = ru.mesh.expressive.data.local.SessionManager(context)
+                val staggeredSec = if (smCdz.cdzStaggeredInsertEnabled) smCdz.cdzStaggeredDelaySec.coerceIn(0, 30) else 0
+                magicBannerText = if (staggeredSec > 0) {
+                    "Поэтапная вставка ответов (${injection.adjustedAnswers.size}, пауза ~${staggeredSec}с)..."
+                } else {
+                    "Автосдача: сохраняем ответы (${injection.adjustedAnswers.size})..."
+                }
                 val report = viewModel.applyAndSaveAiPreviewAnswers(
                     selectedAnswers = injection.adjustedAnswers,
-                    delayPerTaskSec = 0,
+                    delayPerTaskSec = staggeredSec,
                 )
                 when {
                     report.fatalError != null -> {
@@ -854,7 +860,13 @@ fun CdzNativeScreen(
                         aiReport = null
                         coroutineScope.launch {
                             try {
-                                aiReport = viewModel.applyAndSaveAiScriptAnswers(aiScriptText, activeAiTasks)
+                                val smCdz = ru.mesh.expressive.data.local.SessionManager(context)
+                                val staggeredSec = if (smCdz.cdzStaggeredInsertEnabled) smCdz.cdzStaggeredDelaySec.coerceIn(0, 30) else 0
+                                aiReport = viewModel.applyAndSaveAiScriptAnswers(
+                                    rawScript = aiScriptText,
+                                    targetTasks = activeAiTasks,
+                                    delayPerTaskSec = staggeredSec
+                                )
                             } finally {
                                 aiApplyingScript = false
                             }
@@ -944,7 +956,13 @@ fun CdzNativeScreen(
                                 confidenceByTaskId = confidenceMap,
                             )
                         } else {
-                            viewModel.applyAndSaveAiScriptAnswers(aiScriptText, activeAiTasks)
+                            val smCdz = ru.mesh.expressive.data.local.SessionManager(context)
+                            val staggeredSec = if (smCdz.cdzStaggeredInsertEnabled) smCdz.cdzStaggeredDelaySec.coerceIn(0, 30) else 0
+                            viewModel.applyAndSaveAiScriptAnswers(
+                                rawScript = aiScriptText,
+                                targetTasks = activeAiTasks,
+                                delayPerTaskSec = staggeredSec
+                            )
                         }
                         aiReport = res
                         if (res.fatalError == null && res.savedCount > 0) {

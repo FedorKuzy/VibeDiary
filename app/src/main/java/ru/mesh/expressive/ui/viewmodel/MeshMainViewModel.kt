@@ -61,7 +61,7 @@ import ru.mesh.expressive.util.MoskvenokQrScheduleStore
 import ru.mesh.expressive.util.QuestPackEntry
 
 enum class MainTab {
-    DASHBOARD, SCHEDULE, HOMEWORK, MARKS, EXAMS, GIFTS, RATING, TOURNAMENTS, CLASSMATES, CIRCLES, SOFT_SKILLS, WORKBOOK, SCHOOL_MAP, ATTENDANCE, MEALS, MOSKVENOK, PORTFOLIO, GRADEBOOK, STUDENT_CARD, EVENTS_FEED, SETTINGS, AUTH
+    DASHBOARD, SCHEDULE, HOMEWORK, MARKS, EXAMS, GIFTS, RATING, TOURNAMENTS, CLASSMATES, CIRCLES, SOFT_SKILLS, WORKBOOK, SCHOOL_MAP, FRIEND_SCHEDULE, ATTENDANCE, MEALS, MOSKVENOK, PORTFOLIO, GRADEBOOK, STUDENT_CARD, EVENTS_FEED, SETTINGS, AUTH
 }
 
 data class BatchDateCdzItem(
@@ -2312,6 +2312,7 @@ class MeshMainViewModel(
             Triple(MainTab.SOFT_SKILLS, "Учебные навыки", "SoftSkills, самооценка, учитель, дисциплина, деанон"),
             Triple(MainTab.WORKBOOK, "Электронная тетрадь", "Тетрадь, проверочные, контрольные, работы, файлы, фото"),
             Triple(MainTab.SCHOOL_MAP, "Карта школы", "Карта, навигатор, кабинет, этаж, маршрут, барометр, план"),
+            Triple(MainTab.FRIEND_SCHEDULE, "Расписание друга", "Друг, расписание, сравнить, окна, код, вручную"),
             Triple(MainTab.ATTENDANCE, "Посещаемость", "Пропуски, вход, школа"),
             Triple(MainTab.MEALS, "Питание", "Столовая, баланс, буфет"),
             Triple(MainTab.MOSKVENOK, "Москвёнок", "Карта, QR, проход в школу, id.mos.ru"),
@@ -2588,6 +2589,7 @@ class MeshMainViewModel(
             sessionManager.drawerVisibleTabs = parsed.joinToString(",") { it.name }
         }
         parsed.add(MainTab.SCHOOL_MAP)
+        parsed.add(MainTab.FRIEND_SCHEDULE)
         parsed.add(MainTab.TOURNAMENTS)
         parsed.add(MainTab.SETTINGS)
         return parsed
@@ -2604,6 +2606,7 @@ class MeshMainViewModel(
             MainTab.MEALS,
             MainTab.MOSKVENOK,
             MainTab.SCHOOL_MAP,
+            MainTab.FRIEND_SCHEDULE,
             MainTab.ATTENDANCE,
             MainTab.CLASSMATES,
             MainTab.CIRCLES,
@@ -3227,6 +3230,31 @@ class MeshMainViewModel(
             val ranks = repository.fetchLessonClassRank(lesson)
             _markSubjectRanks.value = ranks
             _isMarkSubjectRanksLoading.value = false
+        }
+    }
+
+    fun openMarkDeepLink(markId: Long?, subjectName: String?, markDateIso: String?) {
+        selectTab(MainTab.MARKS)
+        val summaries = subjectSummaries.value.ifEmpty { sessionManager.cachedSubjectSummaries.orEmpty() }
+        val targetMark = summaries
+            .flatMap { it.marks }
+            .firstOrNull { m ->
+                (markId != null && markId > 0L && m.id.toLongOrNull() == markId) ||
+                    (!subjectName.isNullOrBlank() &&
+                        m.subject.equals(subjectName.trim(), ignoreCase = true) &&
+                        !markDateIso.isNullOrBlank() &&
+                        m.date.substringBefore("T").trim() == markDateIso.substringBefore("T").trim())
+            }
+        if (targetMark != null) {
+            openMarkDetails(targetMark)
+        } else if (!subjectName.isNullOrBlank()) {
+            val pseudo = LessonScheduleItem(
+                id = markId?.toString().orEmpty(),
+                subject = subjectName.trim(),
+                date = markDateIso.orEmpty(),
+                markId = markId?.takeIf { it > 0L }
+            )
+            openMarkDetails(pseudo)
         }
     }
 

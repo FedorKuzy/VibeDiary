@@ -4014,10 +4014,14 @@ class MeshRepository(val sessionManager: SessionManager) {
             }
         } catch (_: Exception) {}
 
-        // 3.2. Портфолио, олимпиады, награды и диагностики (Portfolio Gateway API)
-        try {
-            fetchPortfolioInternal(bearerToken, dynamicProfileId, _studentProfile.value.contingentGuid)
-        } catch (_: Exception) {}
+        // 3.2. Портфолио, олимпиады, награды и диагностики (Portfolio Gateway API) — ленивая загрузка (#11)
+        val shouldSkipPortfolio = sessionManager.lazyHiddenBlocksEnabled &&
+            !sessionManager.drawerVisibleTabs.contains("PORTFOLIO")
+        if (!shouldSkipPortfolio) {
+            try {
+                fetchPortfolioInternal(bearerToken, dynamicProfileId, _studentProfile.value.contingentGuid)
+            } catch (_: Exception) {}
+        }
 
         // 3.3. Экзамены ГИА / Пробные и Подготовка ЕГЭ/ОГЭ
         try {
@@ -12192,21 +12196,33 @@ class MeshRepository(val sessionManager: SessionManager) {
 
         try {
             val api = ru.mesh.expressive.data.remote.MeshExtendedNetworkClient.workbookApi
+            suspend fun <T> retryTransient5xx(block: suspend () -> retrofit2.Response<T>): retrofit2.Response<T>? {
+                var last: retrofit2.Response<T>? = null
+                repeat(3) { attempt ->
+                    val resp = runCatching { block() }.getOrNull()
+                    if (resp != null) {
+                        last = resp
+                        if (resp.code() !in setOf(502, 503, 504)) return resp
+                    }
+                    if (attempt < 2) kotlinx.coroutines.delay(450L * (attempt + 1))
+                }
+                return last
+            }
             coroutineScope {
                 val periodsDeferred = async {
-                    runCatching { api.getPeriods(ctx.bearer, ctx.subsystem, ctx.roleId) }.getOrNull()
+                    retryTransient5xx { api.getPeriods(ctx.bearer, ctx.subsystem, ctx.roleId) }
                 }
                 val subjectsDeferred = async {
-                    runCatching {
+                    retryTransient5xx {
                         if (ctx.isCollege) {
                             api.getSubjectsCollege(ctx.bearer, ctx.subsystem, ctx.roleId, ctx.personId)
                         } else {
                             api.getSubjects(ctx.bearer, ctx.subsystem, ctx.roleId, ctx.personId)
                         }
-                    }.getOrNull()
+                    }
                 }
                 val latestDeferred = async {
-                    runCatching { api.getLatestWorks(ctx.bearer, ctx.subsystem, ctx.roleId, ctx.personId) }.getOrNull()
+                    retryTransient5xx { api.getLatestWorks(ctx.bearer, ctx.subsystem, ctx.roleId, ctx.personId) }
                 }
 
                 val periodsResp = periodsDeferred.await()

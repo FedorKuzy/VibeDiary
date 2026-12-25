@@ -312,7 +312,7 @@ class CdzRestAutoFinishService : Service() {
     private fun updateOngoingNotification(notification: Notification) {
         if (!MarksNotificationManager.hasNotificationPermission(this)) return
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        nm.notify(NOTIF_FOREGROUND_ID, notification)
+        runCatching { nm.notify(NOTIF_FOREGROUND_ID, notification) }
     }
 
     private fun postCompletionNotification(title: String, text: String) {
@@ -325,7 +325,7 @@ class CdzRestAutoFinishService : Service() {
             .setStyle(Notification.BigTextStyle().bigText(text))
             .setAutoCancel(true)
             .setContentIntent(buildOpenAppPendingIntent())
-        nm.notify(NOTIF_RESULT_ID, builder.build())
+        runCatching { nm.notify(NOTIF_RESULT_ID, builder.build()) }
     }
 
     private fun buildCountdownNotification(seconds: Long, testTitle: String): Notification {
@@ -333,18 +333,20 @@ class CdzRestAutoFinishService : Service() {
         val cancelIntent = Intent(this, CdzRestAutoFinishService::class.java).apply {
             action = ACTION_CANCEL
         }
-        val cancelPendingIntent = PendingIntent.getForegroundService(
+        val cancelPendingIntent = PendingIntent.getService(
             this,
             REQ_CANCEL,
             cancelIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        return Notification.Builder(this, CHANNEL_TIMER_ID)
+        val formattedTime = formatDuration(seconds)
+        val builder = Notification.Builder(this, CHANNEL_TIMER_ID)
             .setSmallIcon(R.drawable.ic_notification_small)
-            .setContentTitle("Таймер ЦДЗ: ${formatDuration(seconds)}")
+            .setContentTitle("Таймер ЦДЗ (REST): $formattedTime")
             .setContentText("$label — завершится автоматически в фоне")
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setCategory(Notification.CATEGORY_PROGRESS)
             .setContentIntent(buildOpenAppPendingIntent())
             .addAction(
@@ -354,20 +356,42 @@ class CdzRestAutoFinishService : Service() {
                     cancelPendingIntent
                 ).build()
             )
-            .build()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+        }
+        applyPromotedLiveUpdate(builder, "ЦДЗ $formattedTime")
+        return builder.build()
     }
 
     private fun buildFinishingNotification(testTitle: String, detail: String): Notification {
         val label = testTitle.ifBlank { "ЦДЗ" }
-        return Notification.Builder(this, CHANNEL_TIMER_ID)
+        val builder = Notification.Builder(this, CHANNEL_TIMER_ID)
             .setSmallIcon(R.drawable.ic_notification_small)
             .setContentTitle("Завершаем $label...")
             .setContentText(detail)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setProgress(0, 0, true)
             .setContentIntent(buildOpenAppPendingIntent())
-            .build()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+        }
+        applyPromotedLiveUpdate(builder, "Сдача ЦДЗ")
+        return builder.build()
+    }
+
+    private fun applyPromotedLiveUpdate(builder: Notification.Builder, chipText: String) {
+        if (Build.VERSION.SDK_INT >= 36) {
+            runCatching {
+                builder.javaClass.getMethod("setRequestPromotedOngoing", Boolean::class.javaPrimitiveType)
+                    .invoke(builder, true)
+            }
+            runCatching {
+                builder.javaClass.getMethod("setShortCriticalText", String::class.java)
+                    .invoke(builder, chipText.take(12))
+            }
+        }
     }
 
     private fun buildOpenAppPendingIntent(): PendingIntent {
@@ -409,7 +433,7 @@ class CdzRestAutoFinishService : Service() {
     }
 
     companion object {
-        private const val CHANNEL_TIMER_ID = "cdz_rest_auto_finish_timer"
+        private const val CHANNEL_TIMER_ID = "cdz_rest_auto_finish_timer_v2"
         private const val CHANNEL_RESULT_ID = "cdz_rest_auto_finish_result"
         private const val NOTIF_FOREGROUND_ID = 4201
         private const val NOTIF_RESULT_ID = 4202
@@ -553,9 +577,11 @@ class CdzRestAutoFinishService : Service() {
                     NotificationChannel(
                         CHANNEL_TIMER_ID,
                         "Фоновый REST-таймер ЦДЗ",
-                        NotificationManager.IMPORTANCE_LOW
+                        NotificationManager.IMPORTANCE_DEFAULT
                     ).apply {
-                        description = "Отсчитывает время до автоматического завершения ЦДЗ без WebView"
+                        description = "Показывает живой REST-таймер автозавершения ЦДЗ в статус-баре"
+                        setSound(null, null)
+                        enableVibration(false)
                         setShowBadge(false)
                     }
                 )
