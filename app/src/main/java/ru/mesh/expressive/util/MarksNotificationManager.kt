@@ -2095,25 +2095,13 @@ object MarksNotificationManager {
                 }
             }
 
-            synchronized(seenIdsLock) {
-                val mergedSeen = LinkedHashSet(sessionManager.marksNotifySeenIds)
-                mergedSeen.addAll(newlyAddedSeen)
-                sessionManager.marksNotifySeenIds = pruneSeenIds(mergedSeen)
-                if (isInitialBaseline) {
-                    sessionManager.marksNotifyBaselineInitialized = true
-                }
-            }
-            sessionManager.marksNotifyLastPollMs = System.currentTimeMillis()
-            if (isInitialBaseline) {
-                sessionManager.marksNotifyLastPollSummary = "HTTP 200 • база инициализирована (${arr.size()} событий)"
-                return
-            }
-
-            val permOk = hasNotificationPermission(context)
-            val quietNow = isQuietHoursNow(sessionManager)
-            if (cachedRankShift != null && cachedRankShift.delta != 0) {
+            if (!isInitialBaseline && cachedRankShift != null && cachedRankShift.delta != 0) {
+                val rankSig = "${cachedRankShift.previousRank}->${cachedRankShift.currentRank}"
+                val rankPrefs = context.getSharedPreferences("vibe_rank_notify_prefs", Context.MODE_PRIVATE)
+                val lastNotifiedSig = rankPrefs.getString("last_rank_shift_sig", "").orEmpty()
                 val rankKey = "rank_shift_${todayKey}_${cachedRankShift.previousRank}_${cachedRankShift.currentRank}"
-                if (markSeen(rankKey)) {
+                if (rankSig != lastNotifiedSig && rankKey !in seen && markSeen(rankKey)) {
+                    rankPrefs.edit().putString("last_rank_shift_sig", rankSig).apply()
                     val dirLabel = if (cachedRankShift.delta > 0) {
                         "Вы поднялись в рейтинге класса"
                     } else {
@@ -2133,6 +2121,23 @@ object MarksNotificationManager {
                     )
                 }
             }
+
+            synchronized(seenIdsLock) {
+                val mergedSeen = LinkedHashSet(sessionManager.marksNotifySeenIds)
+                mergedSeen.addAll(newlyAddedSeen)
+                sessionManager.marksNotifySeenIds = pruneSeenIds(mergedSeen)
+                if (isInitialBaseline) {
+                    sessionManager.marksNotifyBaselineInitialized = true
+                }
+            }
+            sessionManager.marksNotifyLastPollMs = System.currentTimeMillis()
+            if (isInitialBaseline) {
+                sessionManager.marksNotifyLastPollSummary = "HTTP 200 • база инициализирована (${arr.size()} событий)"
+                return
+            }
+
+            val permOk = hasNotificationPermission(context)
+            val quietNow = isQuietHoursNow(sessionManager)
             sessionManager.marksNotifyLastPollSummary = when {
                 !permOk -> "HTTP 200 • нет разрешения на уведомления"
                 quietNow && eventsToShow.isNotEmpty() -> "HTTP 200 • тихие часы (новых: ${eventsToShow.size})"

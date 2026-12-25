@@ -1122,6 +1122,26 @@ fun ScheduleScreen(viewModel: MeshMainViewModel) {
                                                 fontWeight = FontWeight.ExtraBold,
                                                 color = dayNumColor
                                             )
+                                            // Светофор нагрузки дня (v5.7.0)
+                                            val dayLoad = remember(weekLessonsMap, day.dateStr, homeworkList) {
+                                                ru.mesh.expressive.util.ScheduleInsightsHelper.computeDayLoadLevel(
+                                                    lessons = weekLessonsMap[day.dateStr].orEmpty(),
+                                                    dateIso = day.dateStr,
+                                                    homeworks = homeworkList
+                                                )
+                                            }
+                                            val loadColor = when (dayLoad) {
+                                                ru.mesh.expressive.util.DayLoadLevel.LIGHT -> Color(0xFF4CAF50)
+                                                ru.mesh.expressive.util.DayLoadLevel.MEDIUM -> Color(0xFFFFB300)
+                                                ru.mesh.expressive.util.DayLoadLevel.HEAVY -> Color(0xFFEF5350)
+                                            }
+                                            Spacer(modifier = Modifier.width(3.dp))
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(5.dp)
+                                                    .clip(CircleShape)
+                                                    .background(loadColor.copy(alpha = if (isSelected) 0.95f else 0.78f))
+                                            )
                                         }
                                     }
                                 }
@@ -1274,8 +1294,59 @@ fun ScheduleScreen(viewModel: MeshMainViewModel) {
                                 android.widget.Toast.makeText(context, "Не удалось сформировать .ics файл", android.widget.Toast.LENGTH_SHORT).show()
                             }
                         },
+                        onExportWallpaper = {
+                            expressiveHaptics.tap()
+                            val ok = ru.mesh.expressive.util.ScheduleWallpaperExporter.exportAndShareLockScreenWallpaper(
+                                context = context,
+                                weekSchedule = weekLessonsMap
+                            )
+                            if (!ok) {
+                                android.widget.Toast.makeText(context, "Не удалось создать обои расписания", android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        },
                         onToggleWeekWorkload = { showWeekWorkload = !showWeekWorkload }
                     )
+                }
+            }
+
+            // Баннер «Можно поспать до… / Домой раньше!» при отмене 1-го или последнего урока (v5.7.0)
+            val sleepInInsight = ru.mesh.expressive.util.ScheduleInsightsHelper.computeSleepInInsight(
+                weekSchedule[selectedDateStr] ?: lessons
+            )
+            if (sleepInInsight != null) {
+                item(key = "schedule_sleep_in_insight") {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.85f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (sleepInInsight.isMorningBonus) Icons.Rounded.Bedtime else Icons.Rounded.DirectionsRun,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = sleepInInsight.title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer
+                                )
+                                Text(
+                                    text = sleepInInsight.subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.85f)
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -1938,6 +2009,7 @@ private fun ScheduleQuickWorkloadStrip(
     onOpenSubjects: () -> Unit = {},
     onOpenTomorrowDigest: () -> Unit = {},
     onExportIcs: () -> Unit = {},
+    onExportWallpaper: () -> Unit = {},
     onToggleWeekWorkload: () -> Unit
 ) {
     Column(
@@ -2054,6 +2126,33 @@ private fun ScheduleQuickWorkloadStrip(
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        maxLines = 1
+                    )
+                }
+            }
+
+            // 1.6. Экспорт расписания недели в PNG-обои для экрана блокировки (v5.7.0)
+            Surface(
+                onClick = onExportWallpaper,
+                shape = PillShape,
+                color = MaterialTheme.colorScheme.primaryContainer
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Wallpaper,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = "Обои",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
                         maxLines = 1
                     )
                 }

@@ -3286,6 +3286,108 @@ fun SubjectMarksCard(
                 }
             }
 
+            // Симулятор итоговой контрольной (Power Planner style, v5.7.0)
+            if (!hasFinalMark && subjectSummary.marks.isNotEmpty()) {
+                var simWeight by remember(subjectSummary.subject) { mutableDoubleStateOf(2.0) }
+                val simOutcomes = remember(subjectSummary.marks, simWeight, showWeightedGpa, roundingLimits) {
+                    ru.mesh.expressive.feature.marks.ExamImpactSimulator.simulate(
+                        marks = subjectSummary.marks,
+                        weight = simWeight,
+                        showWeighted = showWeightedGpa,
+                        limit5 = roundingLimits.five,
+                        limit4 = roundingLimits.four,
+                        limit3 = roundingLimits.three
+                    )
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Симулятор контрольной",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                listOf(1.0, 2.0, 3.0).forEach { w ->
+                                    val selected = simWeight == w
+                                    Surface(
+                                        onClick = { simWeight = w },
+                                        shape = PillShape,
+                                        color = if (selected) MaterialTheme.colorScheme.primaryContainer
+                                        else MaterialTheme.colorScheme.surfaceContainerHighest
+                                    ) {
+                                        Text(
+                                            text = "×${w.toInt()}",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
+                                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            simOutcomes.forEach { out ->
+                                val chipBg = when (out.predictedGrade) {
+                                    5 -> if (isDark) ScoreGreenContainerDark else ScoreGreenContainerLight
+                                    4 -> if (isDark) ScoreBlueContainerDark else ScoreBlueContainerLight
+                                    3 -> if (isDark) ScoreOrangeContainerDark else ScoreOrangeContainerLight
+                                    else -> if (isDark) ScoreRedContainerDark else ScoreRedContainerLight
+                                }
+                                val chipFg = when (out.predictedGrade) {
+                                    5 -> if (isDark) ScoreGreenDark else ScoreGreenLight
+                                    4 -> if (isDark) ScoreBlueDark else ScoreBlueLight
+                                    3 -> if (isDark) ScoreOrangeDark else ScoreOrangeLight
+                                    else -> if (isDark) ScoreRedDark else ScoreRedLight
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = chipBg,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(vertical = 6.dp, horizontal = 4.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        Text(
+                                            text = "Если ${out.hypotheticalMark}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = chipFg
+                                        )
+                                        Text(
+                                            text = String.format(java.util.Locale.US, "%.2f", out.newAverage),
+                                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = chipFg
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // #9: Цена оценки (5 / 4 / 3 / 2)
             val priceDeltas = remember(subjectSummary.marks, showWeightedGpa) {
                 ru.mesh.expressive.util.StudentToolsHelper.computeMarkPriceDeltas(

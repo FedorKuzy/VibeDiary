@@ -94,3 +94,92 @@ object MarkSniperHelper {
         }
     }
 }
+
+data class ExamImpactOutcome(
+    val hypotheticalMark: Int,
+    val newAverage: Double,
+    val predictedGrade: Int,
+    val delta: Double
+)
+
+/**
+ * Симулятор итоговой контрольной (как в Power Planner):
+ * мгновенно показывает, какой станет средний балл при получении 2 / 3 / 4 / 5 с заданным весом.
+ */
+object ExamImpactSimulator {
+
+    fun simulate(
+        marks: List<MarkItem>,
+        weight: Double = 2.0,
+        showWeighted: Boolean = true,
+        limit5: Double = 4.60,
+        limit4: Double = 3.60,
+        limit3: Double = 2.60
+    ): List<ExamImpactOutcome> {
+        val valid = marks.filter { (!it.isPoint || it.isPointExpired) && it.effectiveValue in 2..5 }
+        val baseSum = valid.sumOf { m ->
+            val w = if (showWeighted) m.weight.coerceAtLeast(0.1) else 1.0
+            m.effectiveValue * w
+        }
+        val baseW = valid.sumOf { m -> if (showWeighted) m.weight.coerceAtLeast(0.1) else 1.0 }
+        val baseAvg = if (baseW > 0.0) baseSum / baseW else 0.0
+        val addW = if (showWeighted) weight.coerceAtLeast(0.1) else 1.0
+
+        return (2..5).map { grade ->
+            val nextAvg = (baseSum + grade * addW) / (baseW + addW)
+            val predicted = when {
+                nextAvg >= limit5 -> 5
+                nextAvg >= limit4 -> 4
+                nextAvg >= limit3 -> 3
+                else -> 2
+            }
+            ExamImpactOutcome(
+                hypotheticalMark = grade,
+                newAverage = nextAvg,
+                predictedGrade = predicted,
+                delta = if (baseW > 0.0) nextAvg - baseAvg else 0.0
+            )
+        }
+    }
+}
+
+data class CertificateForecast(
+    val averageGrade: Double,
+    val count5: Int,
+    val count4: Int,
+    val count3: Int,
+    val count2: Int,
+    val medalLabel: String
+)
+
+/**
+ * Прогноз аттестата (9 / 11 класс):
+ * считает средний балл по итоговым/прогнозным оценкам всех предметов и статус медали.
+ */
+object CertificateForecastHelper {
+
+    fun compute(predictedGrades: List<Int>): CertificateForecast? {
+        val valid = predictedGrades.filter { it in 2..5 }
+        if (valid.isEmpty()) return null
+        val c5 = valid.count { it == 5 }
+        val c4 = valid.count { it == 4 }
+        val c3 = valid.count { it == 3 }
+        val c2 = valid.count { it == 2 }
+        val avg = valid.average()
+        val medal = when {
+            c2 == 0 && c3 == 0 && c4 == 0 -> "Красный аттестат • Золотая медаль"
+            c2 == 0 && c3 == 0 && c4 <= 2 -> "Серебряная медаль (≤ 2 четвёрок)"
+            c2 == 0 && c3 == 0 -> "Без троек — сильный аттестат"
+            c2 == 0 -> "Хороший аттестат"
+            else -> "Есть риск двойки ($c2)"
+        }
+        return CertificateForecast(
+            averageGrade = avg,
+            count5 = c5,
+            count4 = c4,
+            count3 = c3,
+            count2 = c2,
+            medalLabel = medal
+        )
+    }
+}

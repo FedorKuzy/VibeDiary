@@ -60,6 +60,7 @@ import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.PendingActions
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Style
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Today
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -310,6 +311,7 @@ fun HomeworkContent(
     var showCdzStatsSheet by remember { mutableStateOf(false) }
     var showCdzBankSheet by remember { mutableStateOf(false) }
     var showFilesVaultSheet by remember { mutableStateOf(false) }
+    var showStudyTrackerSheet by remember { mutableStateOf(false) }
     var showTtsSheet by remember { mutableStateOf(false) }
     var showFormulasSheet by remember { mutableStateOf(false) }
     var flashcardsLaunchTarget by remember { mutableStateOf<FlashcardsLaunchTarget?>(null) }
@@ -691,6 +693,23 @@ fun HomeworkContent(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Surface(
+                            onClick = { showStudyTrackerSheet = true },
+                            shape = PillShape,
+                            color = MaterialTheme.colorScheme.primaryContainer
+                        ) {
+                            Box(
+                                modifier = Modifier.size(36.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Timer,
+                                    contentDescription = "Трекер учёбы и D-Day",
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        Surface(
                             onClick = { showFilesVaultSheet = true },
                             shape = PillShape,
                             color = MaterialTheme.colorScheme.surfaceContainerHigh
@@ -818,6 +837,53 @@ fun HomeworkContent(
                                     )
                                 }
                             }
+                        }
+                    }
+                }
+            }
+
+            // 1.5. Прогресс закрытия ДЗ недели с волной M3 Expressive (v5.7.0)
+            val weekHwTotal = visibleHomeworkList.size
+            val weekHwDone = visibleHomeworkList.count { it.isDone }
+            if (weekHwTotal > 0) {
+                item(key = "homework_week_wave_progress") {
+                    val ratio = (weekHwDone.toFloat() / weekHwTotal.toFloat()).coerceIn(0f, 1f)
+                    val pct = (ratio * 100f).toInt()
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = if (pct >= 100) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
+                        else MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 10.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (pct >= 100) "Все ДЗ закрыты!" else "Прогресс ДЗ: $weekHwDone из $weekHwTotal",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "$pct%",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            ru.mesh.expressive.ui.components.ExpressiveWavyProgressBar(
+                                progress = ratio,
+                                animate = pct in 1..99
+                            )
                         }
                     }
                 }
@@ -1698,6 +1764,13 @@ fun HomeworkContent(
         ru.mesh.expressive.ui.components.OfflineFilesVaultSheet(
             homeworks = homeworkList,
             onDismiss = { showFilesVaultSheet = false }
+        )
+    }
+
+    if (showStudyTrackerSheet) {
+        ru.mesh.expressive.ui.components.StudyTrackerSheet(
+            subjects = subjectSummaries.map { it.subject }.ifEmpty { homeworkList.map { it.subject } }.distinct(),
+            onDismiss = { showStudyTrackerSheet = false }
         )
     }
 

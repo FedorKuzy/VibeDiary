@@ -384,6 +384,7 @@ object FocusTimerManager {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val marksAction = Notification.Action.Builder(null, "Оценки", marksPi).build()
+        val daySegments = buildTodaySchoolDaySegments(context)
         return buildBestPromotedNotification(
             context = context,
             nm = nm,
@@ -394,9 +395,70 @@ object FocusTimerManager {
             progress = elapsed,
             targetEndEpochMs = live.endEpochMs,
             contentIntent = openPi,
-            actions = listOf(openAction, qrAction, marksAction)
+            actions = listOf(openAction, qrAction, marksAction),
+            daySegments = daySegments
         )
     }
+
+    data class SchoolDayProgressSegment(
+        val lengthMinutes: Int,
+        val colorArgb: Int
+    )
+
+    data class SchoolDayProgressPlan(
+        val segments: List<SchoolDayProgressSegment>,
+        val milestonePositions: List<Int>,
+        val currentProgressMinutes: Int
+    )
+
+    private fun buildTodaySchoolDaySegments(context: Context): SchoolDayProgressPlan? = runCatching {
+        val lessons = ru.mesh.expressive.data.local.SessionManager(context.applicationContext)
+            .cachedScheduleToday
+            .orEmpty()
+            .filter { !it.isCanceled && it.startTime.isNotBlank() && it.endTime.isNotBlank() }
+            .sortedBy { it.startTime }
+        if (lessons.size < 2) return@runCatching null
+
+        fun parseMin(s: String): Int? {
+            val parts = s.trim().split(":")
+            val h = parts.getOrNull(0)?.toIntOrNull() ?: return null
+            val m = parts.getOrNull(1)?.toIntOrNull() ?: return null
+            return h * 60 + m
+        }
+
+        val firstStart = parseMin(lessons.first().startTime) ?: return@runCatching null
+        val now = java.time.LocalTime.now()
+        val nowMin = now.hour * 60 + now.minute
+        val segments = mutableListOf<SchoolDayProgressSegment>()
+        val milestones = mutableListOf<Int>()
+        var cursor = firstStart
+
+        lessons.forEach { lesson ->
+            val st = parseMin(lesson.startTime) ?: return@forEach
+            val en = parseMin(lesson.endTime) ?: return@forEach
+            if (en <= st) return@forEach
+            if (st > cursor) {
+                val breakLen = (st - cursor).coerceAtLeast(1)
+                segments.add(SchoolDayProgressSegment(breakLen, 0xFF78909C.toInt()))
+                cursor = st
+            }
+            val dur = (en - st).coerceAtLeast(1)
+            val color = when {
+                nowMin >= en -> 0xFF2E7D32.toInt()
+                nowMin in st until en -> 0xFF4C6FFF.toInt()
+                else -> 0xFF546E7A.toInt()
+            }
+            val segStartOffset = cursor - firstStart
+            if (!lesson.homework.isNullOrBlank() || lesson.isReplaced) {
+                milestones.add((segStartOffset + dur / 2).coerceAtLeast(1))
+            }
+            segments.add(SchoolDayProgressSegment(dur, color))
+            cursor = en
+        }
+        val totalMin = segments.sumOf { it.lengthMinutes }.coerceAtLeast(1)
+        val curProgress = (nowMin - firstStart).coerceIn(0, totalMin)
+        if (segments.isEmpty()) null else SchoolDayProgressPlan(segments, milestones, curProgress)
+    }.getOrNull()
 
     private fun buildBestPromotedNotification(
         context: Context,
@@ -408,7 +470,8 @@ object FocusTimerManager {
         progress: Int,
         targetEndEpochMs: Long?,
         contentIntent: PendingIntent,
-        actions: List<Notification.Action>
+        actions: List<Notification.Action>,
+        daySegments: SchoolDayProgressPlan? = null
     ): Notification {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
             return buildPromotedNotificationApi36(
@@ -422,6 +485,7 @@ object FocusTimerManager {
                 targetEndEpochMs = targetEndEpochMs,
                 contentIntent = contentIntent,
                 actions = actions,
+                daySegments = daySegments
             )
         }
 
@@ -459,7 +523,8 @@ object FocusTimerManager {
         progress: Int,
         targetEndEpochMs: Long?,
         contentIntent: PendingIntent,
-        actions: List<Notification.Action>
+        actions: List<Notification.Action>,
+        daySegments: SchoolDayProgressPlan? = null
     ): Notification {
         fun construct(useProgressStyle: Boolean, useChronometer: Boolean): Notification {
             val reqExtras = android.os.Bundle().apply {
@@ -489,9 +554,26 @@ object FocusTimerManager {
 
             if (useProgressStyle) {
                 val style = Notification.ProgressStyle()
-                    .addProgressSegment(Notification.ProgressStyle.Segment(total))
-                    .setProgress(progress)
-                    .setStyledByProgress(true)
+                if (daySegments != null && daySegments.segments.isNotEmpty()) {
+                    daySegments.segments.forEach { seg ->
+                        style.addProgressSegment(
+                            Notification.ProgressStyle.Segment(seg.lengthMinutes)
+                                .setColor(seg.colorArgb)
+                        )
+                    }
+                    daySegments.milestonePositions.take(8).forEach { pos ->
+                        style.addProgressPoint(
+                            Notification.ProgressStyle.Point(pos)
+                                .setColor(0xFFFF9800.toInt())
+                        )
+                    }
+                    style.setProgress(daySegments.currentProgressMinutes)
+                    style.setStyledByProgress(false)
+                } else {
+                    style.addProgressSegment(Notification.ProgressStyle.Segment(total))
+                    style.setProgress(progress)
+                    style.setStyledByProgress(true)
+                }
                 builder.setStyle(style)
             } else {
                 builder.setStyle(Notification.BigTextStyle().bigText(text))
