@@ -340,14 +340,21 @@ class CdzRestAutoFinishService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val formattedTime = formatDuration(seconds)
+        val shortChip = formattedTime.take(7)
+        val endEpochMs = System.currentTimeMillis() + seconds.coerceAtLeast(1L) * 1000L
         val builder = Notification.Builder(this, CHANNEL_TIMER_ID)
             .setSmallIcon(R.drawable.ic_notification_small)
             .setContentTitle("Таймер ЦДЗ (REST): $formattedTime")
             .setContentText("$label — завершится автоматически в фоне")
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .setColorized(false)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setCategory(Notification.CATEGORY_PROGRESS)
+            .setWhen(endEpochMs)
+            .setShowWhen(true)
+            .setUsesChronometer(true)
+            .setChronometerCountDown(true)
             .setContentIntent(buildOpenAppPendingIntent())
             .addAction(
                 Notification.Action.Builder(
@@ -359,7 +366,7 @@ class CdzRestAutoFinishService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
         }
-        applyPromotedLiveUpdate(builder, "ЦДЗ $formattedTime")
+        applyPromotedLiveUpdate(builder, shortChip)
         return builder.build()
     }
 
@@ -383,13 +390,17 @@ class CdzRestAutoFinishService : Service() {
 
     private fun applyPromotedLiveUpdate(builder: Notification.Builder, chipText: String) {
         if (Build.VERSION.SDK_INT >= 36) {
+            val extras = android.os.Bundle().apply {
+                putBoolean("android.requestPromotedOngoing", true)
+            }
+            builder.addExtras(extras)
             runCatching {
                 builder.javaClass.getMethod("setRequestPromotedOngoing", Boolean::class.javaPrimitiveType)
                     .invoke(builder, true)
             }
             runCatching {
                 builder.javaClass.getMethod("setShortCriticalText", String::class.java)
-                    .invoke(builder, chipText.take(12))
+                    .invoke(builder, chipText.take(7))
             }
         }
     }

@@ -52,6 +52,7 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DateRange
 import androidx.compose.material.icons.rounded.EditNote
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Inbox
 import androidx.compose.material.icons.rounded.Link
@@ -308,6 +309,7 @@ fun HomeworkContent(
     var showCdzArchiveSheet by remember { mutableStateOf(false) }
     var showCdzStatsSheet by remember { mutableStateOf(false) }
     var showCdzBankSheet by remember { mutableStateOf(false) }
+    var showFilesVaultSheet by remember { mutableStateOf(false) }
     var showTtsSheet by remember { mutableStateOf(false) }
     var showFormulasSheet by remember { mutableStateOf(false) }
     var flashcardsLaunchTarget by remember { mutableStateOf<FlashcardsLaunchTarget?>(null) }
@@ -688,6 +690,23 @@ fun HomeworkContent(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        Surface(
+                            onClick = { showFilesVaultSheet = true },
+                            shape = PillShape,
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh
+                        ) {
+                            Box(
+                                modifier = Modifier.size(36.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.FolderOpen,
+                                    contentDescription = "Сейф файлов",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
                         Box {
                             Surface(
                                 onClick = { showCdzBankSheet = true },
@@ -1672,6 +1691,13 @@ fun HomeworkContent(
     if (showCdzBankSheet) {
         CdzAnswersBankSheet(
             onDismiss = { showCdzBankSheet = false }
+        )
+    }
+
+    if (showFilesVaultSheet) {
+        ru.mesh.expressive.ui.components.OfflineFilesVaultSheet(
+            homeworks = homeworkList,
+            onDismiss = { showFilesVaultSheet = false }
         )
     }
 

@@ -190,7 +190,7 @@ object CdzHumanTimingHelper {
     }
 
     /**
-     * Formats student class for the AI prompt (e.g. `"10-Т (10 класс)"`, `"8 класс"`, or `"школьник"` if unknown).
+     * Formats student class for the AI prompt (e.g. `"10-А (10 класс)"`, `"8 класс"`, or `"школьник"` if unknown).
      */
     fun formatStudentClassForPrompt(className: String?): String {
         val trimmed = className?.trim().orEmpty()

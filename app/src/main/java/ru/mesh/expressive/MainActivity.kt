@@ -323,6 +323,7 @@ class MainActivity : ComponentActivity() {
         ru.mesh.expressive.data.local.MarkSpoilerStore.load(applicationContext)
         ru.mesh.expressive.data.local.FriendScheduleStore.load(applicationContext)
         ru.mesh.expressive.data.local.MarkBadgeStyleStore.load(applicationContext)
+        ru.mesh.expressive.data.local.UiMotionStyleStore.load(applicationContext)
 
         if (ru.mesh.expressive.worker.CdzEveningPlannerWorker.isEnabled(this)) {
             ru.mesh.expressive.worker.CdzEveningPlannerWorker.schedule(

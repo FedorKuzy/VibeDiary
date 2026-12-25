@@ -52,9 +52,10 @@ object ExpressiveMotion {
         springEnabled: Boolean = true,
         visibilityThreshold: T? = null
     ): FiniteAnimationSpec<T> = if (springEnabled) {
+        val p = ru.mesh.expressive.data.local.UiMotionStyleStore.currentPersonality()
         spring(
-            dampingRatio = SPATIAL_FAST_DAMPING,
-            stiffness = SPATIAL_FAST_STIFFNESS,
+            dampingRatio = p.fastDamping,
+            stiffness = p.fastStiffness,
             visibilityThreshold = visibilityThreshold
         )
     } else {
@@ -68,9 +69,10 @@ object ExpressiveMotion {
         springEnabled: Boolean = true,
         visibilityThreshold: T? = null
     ): FiniteAnimationSpec<T> = if (springEnabled) {
+        val p = ru.mesh.expressive.data.local.UiMotionStyleStore.currentPersonality()
         spring(
-            dampingRatio = SPATIAL_DEFAULT_DAMPING,
-            stiffness = SPATIAL_DEFAULT_STIFFNESS,
+            dampingRatio = p.defaultDamping,
+            stiffness = p.defaultStiffness,
             visibilityThreshold = visibilityThreshold
         )
     } else {
@@ -84,9 +86,10 @@ object ExpressiveMotion {
         springEnabled: Boolean = true,
         visibilityThreshold: T? = null
     ): FiniteAnimationSpec<T> = if (springEnabled) {
+        val p = ru.mesh.expressive.data.local.UiMotionStyleStore.currentPersonality()
         spring(
-            dampingRatio = SPATIAL_SLOW_DAMPING,
-            stiffness = SPATIAL_SLOW_STIFFNESS,
+            dampingRatio = p.slowDamping,
+            stiffness = p.slowStiffness,
             visibilityThreshold = visibilityThreshold
         )
     } else {

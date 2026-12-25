@@ -478,6 +478,13 @@ object FocusTimerManager {
                 .setOnlyAlertOnce(true)
                 .addExtras(reqExtras)
                 .setContentIntent(contentIntent)
+            runCatching {
+                builder.javaClass.getMethod("setRequestPromotedOngoing", Boolean::class.javaPrimitiveType)
+                    .invoke(builder, true)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+            }
             actions.forEach { builder.addAction(it) }
 
             if (useProgressStyle) {

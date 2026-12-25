@@ -21,6 +21,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.CompareArrows
+import androidx.compose.material.icons.automirrored.rounded.EventNote
 import androidx.compose.material.icons.automirrored.rounded.ShowChart
 import androidx.compose.material.icons.automirrored.rounded.StickyNote2
 import androidx.compose.material.icons.automirrored.rounded.Subject
@@ -1903,7 +1905,7 @@ fun MarksScreen(viewModel: MeshMainViewModel) {
                                         modifier = Modifier.weight(1f)
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Rounded.EventNote,
+                                            imageVector = Icons.AutoMirrored.Rounded.EventNote,
                                             contentDescription = null,
                                             tint = MaterialTheme.colorScheme.primary,
                                             modifier = Modifier.size(18.dp)
@@ -2253,7 +2255,7 @@ private fun PeriodComparisonStripCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.CompareArrows,
+                        imageVector = Icons.AutoMirrored.Rounded.CompareArrows,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(18.dp)
@@ -2941,34 +2943,96 @@ fun SubjectMarksCard(
                                 blurRadius = 8.dp
                             )
                         )
+                        val uiMotionStyle by ru.mesh.expressive.data.local.UiMotionStyleStore.state.collectAsState()
                         val daysSinceLastMark = remember(subjectSummary.marks, todayDateIso) {
                             ru.mesh.expressive.util.StudentToolsHelper.computeDaysSinceLastMark(subjectSummary, todayDateIso)
                         }
-                        if (daysSinceLastMark != null && daysSinceLastMark >= 14) {
+                        val sniperBadge = remember(
+                            subjectSummary.marks,
+                            showWeightedGpa,
+                            roundingLimits,
+                            hasFinalMark,
+                            uiMotionStyle.showMarkSniperBadges
+                        ) {
+                            if (hasFinalMark || !uiMotionStyle.showMarkSniperBadges) {
+                                null
+                            } else {
+                                ru.mesh.expressive.feature.marks.MarkSniperHelper.compute(
+                                    marks = subjectSummary.marks,
+                                    showWeighted = showWeightedGpa,
+                                    limit5 = roundingLimits.five,
+                                    limit4 = roundingLimits.four,
+                                    limit3 = roundingLimits.three
+                                )
+                            }
+                        }
+                        if ((daysSinceLastMark != null && daysSinceLastMark >= 14) || sniperBadge != null) {
                             Spacer(modifier = Modifier.height(6.dp))
-                            Surface(
-                                shape = PillShape,
-                                color = MaterialTheme.colorScheme.tertiaryContainer
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Schedule,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onTertiaryContainer,
-                                        modifier = Modifier.size(12.dp)
-                                    )
-                                    Text(
-                                        text = "Давно не спрашивали (${daysSinceLastMark} дн.)",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onTertiaryContainer,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                if (sniperBadge != null) {
+                                    val (sniperBg, sniperFg) = when (sniperBadge.kind) {
+                                        ru.mesh.expressive.feature.marks.MarkSniperKind.UPGRADE_CLOSE ->
+                                            MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
+                                        ru.mesh.expressive.feature.marks.MarkSniperKind.RISK_DROP ->
+                                            MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
+                                        ru.mesh.expressive.feature.marks.MarkSniperKind.SAFE_MARGIN ->
+                                            MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
+                                    }
+                                    Surface(
+                                        shape = PillShape,
+                                        color = sniperBg
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.TrackChanges,
+                                                contentDescription = null,
+                                                tint = sniperFg,
+                                                modifier = Modifier.size(12.dp)
+                                            )
+                                            Text(
+                                                text = sniperBadge.text,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = sniperFg,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                                if (daysSinceLastMark != null && daysSinceLastMark >= 14) {
+                                    Surface(
+                                        shape = PillShape,
+                                        color = MaterialTheme.colorScheme.tertiaryContainer
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Schedule,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                                modifier = Modifier.size(12.dp)
+                                            )
+                                            Text(
+                                                text = "Давно не спрашивали (${daysSinceLastMark} дн.)",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }

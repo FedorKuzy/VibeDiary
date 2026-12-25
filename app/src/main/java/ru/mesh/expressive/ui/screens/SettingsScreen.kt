@@ -56,6 +56,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.Login
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.automirrored.rounded.MenuOpen
+import androidx.compose.material.icons.automirrored.rounded.MergeType
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.Subject
 import androidx.compose.material.icons.automirrored.rounded.TrendingUp
@@ -1032,6 +1033,87 @@ fun SettingsScreen(
                             subtitle = "Мягкое дыхание янтарных точек, чтобы не забыть закрыть долг",
                             isChecked = badgeStyle.pulseOnPoints,
                             onCheckedChange = { ru.mesh.expressive.data.local.MarkBadgeStyleStore.setPulseOnPoints(context, it) }
+                        )
+
+                        val motionStyle by ru.mesh.expressive.data.local.UiMotionStyleStore.state.collectAsState()
+                        val spoilerAnimState by ru.mesh.expressive.data.local.MarkSpoilerStore.state.collectAsState()
+                        var sandboxHidden by remember { mutableStateOf(true) }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                        Text("Характер анимаций всего приложения", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            ru.mesh.expressive.data.local.MotionPersonality.entries.forEach { mp ->
+                                FilterChip(
+                                    selected = motionStyle.personality == mp,
+                                    onClick = { ru.mesh.expressive.data.local.UiMotionStyleStore.setPersonality(context, mp) },
+                                    label = { Text(mp.title) },
+                                    shape = PillShape
+                                )
+                            }
+                        }
+
+                        // Интерактивная песочница 9 анимаций раскрытия оценок
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        "Песочница анимации: ${spoilerAnimState.animation.title}",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        if (sandboxHidden) "Нажми на плашку справа, чтобы проверить" else "Нажми «Сброс», чтобы проиграть ещё раз",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (!sandboxHidden) {
+                                    TextButton(onClick = { sandboxHidden = true }) {
+                                        Text("Сброс")
+                                    }
+                                }
+                                ru.mesh.expressive.ui.components.MarkSpoilerWrapper(
+                                    hidden = sandboxHidden,
+                                    animation = spoilerAnimState.animation,
+                                    markValue = 5,
+                                    badgeSize = 44.dp,
+                                    onReveal = { sandboxHidden = false }
+                                ) {
+                                    ru.mesh.expressive.ui.components.ExpressiveMarkPlaque(
+                                        mark = sampleMarks.first(),
+                                        size = 44.dp,
+                                        fontSize = 16.sp
+                                    )
+                                }
+                            }
+                        }
+
+                        SettingsToggleRow(
+                            icon = Icons.Rounded.TrackChanges,
+                            title = "Снайпер оценок (+1×5 → 5)",
+                            subtitle = "Мини-бейдж на каждом предмете: сколько пятёрок до следующего балла или риск падения",
+                            isChecked = motionStyle.showMarkSniperBadges,
+                            onCheckedChange = { ru.mesh.expressive.data.local.UiMotionStyleStore.setShowMarkSniperBadges(context, it) }
+                        )
+                        SettingsToggleRow(
+                            icon = Icons.Rounded.ViewAgenda,
+                            title = "Сливать сдвоенные уроки (пары)",
+                            subtitle = "Объединяет два одинаковых урока подряд в одну карточку в расписании",
+                            isChecked = motionStyle.mergeDoubleLessons,
+                            onCheckedChange = { ru.mesh.expressive.data.local.UiMotionStyleStore.setMergeDoubleLessons(context, it) }
                         )
                     }
                 }
@@ -2517,7 +2599,7 @@ fun SettingsScreen(
                 }
                 ExpressiveSegmentedCard(index = 2, count = 4) {
                     SettingsActionRow(
-                        icon = Icons.Rounded.MergeType,
+                        icon = Icons.AutoMirrored.Rounded.MergeType,
                         title = "Сейф-бэкап .vibe и слияние рейтингов",
                         subtitle = "Экспорт без токенов и объединение до 300 дней рейтинга с одноклассником",
                         accentIcon = true,

@@ -361,6 +361,7 @@ fun ScheduleScreen(viewModel: MeshMainViewModel) {
     val subjectSummaries by viewModel.subjectSummaries.collectAsState()
     val focusState by FocusTimerManager.state.collectAsState()
     val liveLessonStatusEnabled by viewModel.liveLessonStatusEnabled.collectAsState()
+    val uiMotionStyle by ru.mesh.expressive.data.local.UiMotionStyleStore.state.collectAsState()
     var highlightedLessonSubject by remember { mutableStateOf<String?>(null) }
 
     var isSearchExpanded by rememberSaveable { mutableStateOf(false) }
@@ -393,10 +394,10 @@ fun ScheduleScreen(viewModel: MeshMainViewModel) {
         } else {
             raw.filterNot { SubjectCustomizationStore.isHidden(it.subject, subjectCustomization) }
         }
-        val paired = if (isCollegeMode) {
-            CollegeScheduleUtils.mergeConsecutiveCollegePairs(base)
-        } else {
-            base
+        val paired = when {
+            isCollegeMode -> CollegeScheduleUtils.mergeConsecutiveCollegePairs(base)
+            uiMotionStyle.mergeDoubleLessons -> ru.mesh.expressive.util.IcsCalendarExporter.mergeConsecutiveSameLessons(base)
+            else -> base
         }
         return CollegeScheduleUtils.mergeScheduleWithCustomClubs(paired, dateStr, customClubs)
             .filterNot { SubjectCustomizationStore.isHidden(it.subject, subjectCustomization) }
@@ -420,6 +421,7 @@ fun ScheduleScreen(viewModel: MeshMainViewModel) {
         todayDayOfWeekIndex,
         hideExtraActivities,
         isCollegeMode,
+        uiMotionStyle.mergeDoubleLessons,
         customClubs,
         subjectCustomization
     ) {
@@ -436,6 +438,7 @@ fun ScheduleScreen(viewModel: MeshMainViewModel) {
         todayDayOfWeekIndex,
         hideExtraActivities,
         isCollegeMode,
+        uiMotionStyle.mergeDoubleLessons,
         customClubs,
         subjectCustomization
     ) {
@@ -1264,6 +1267,13 @@ fun ScheduleScreen(viewModel: MeshMainViewModel) {
                             expressiveHaptics.tap()
                             showTomorrowDigestDialog = true
                         },
+                        onExportIcs = {
+                            expressiveHaptics.tap()
+                            val ok = ru.mesh.expressive.util.IcsCalendarExporter.shareIcsFile(context, weekLessonsMap)
+                            if (!ok) {
+                                android.widget.Toast.makeText(context, "Не удалось сформировать .ics файл", android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        },
                         onToggleWeekWorkload = { showWeekWorkload = !showWeekWorkload }
                     )
                 }
@@ -1927,6 +1937,7 @@ private fun ScheduleQuickWorkloadStrip(
     onOpenBackpack: () -> Unit,
     onOpenSubjects: () -> Unit = {},
     onOpenTomorrowDigest: () -> Unit = {},
+    onExportIcs: () -> Unit = {},
     onToggleWeekWorkload: () -> Unit
 ) {
     Column(
@@ -2016,6 +2027,33 @@ private fun ScheduleQuickWorkloadStrip(
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onTertiaryContainer,
+                        maxLines = 1
+                    )
+                }
+            }
+
+            // 1.5. Экспорт расписания недели в .ics (Google / Samsung Календарь)
+            Surface(
+                onClick = onExportIcs,
+                shape = PillShape,
+                color = MaterialTheme.colorScheme.secondaryContainer
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Event,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = "В календарь (.ics)",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
                         maxLines = 1
                     )
                 }
