@@ -749,6 +749,18 @@ class MeshMainViewModel(
     private val _isAttestationPdfDownloading = MutableStateFlow(false)
     val isAttestationPdfDownloading: StateFlow<Boolean> = _isAttestationPdfDownloading.asStateFlow()
 
+    private val isForegroundActive = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val remoteRefreshMutex = kotlinx.coroutines.sync.Mutex()
+    private val liveRefreshLock = Any()
+    private var liveAutoRefreshJob: kotlinx.coroutines.Job? = null
+
+    private val tabHistory = ArrayDeque<MainTab>()
+    private val _canNavigateBack = MutableStateFlow(false)
+    val canNavigateBack: StateFlow<Boolean> = _canNavigateBack.asStateFlow()
+
+    private val _previousTab = MutableStateFlow<MainTab?>(null)
+    val previousTab: StateFlow<MainTab?> = _previousTab.asStateFlow()
+
     init {
         val cleanedDockTabs = parseDockTabs(sessionManager.dockTabsOrder)
         val cleanedDockOrder = cleanedDockTabs.joinToString(",") { it.name }
@@ -1410,13 +1422,6 @@ class MeshMainViewModel(
     fun restartOnboardingGuide() {
         _showOnboardingGuide.value = true
     }
-
-    private val tabHistory = ArrayDeque<MainTab>()
-    private val _canNavigateBack = MutableStateFlow(false)
-    val canNavigateBack: StateFlow<Boolean> = _canNavigateBack.asStateFlow()
-
-    private val _previousTab = MutableStateFlow<MainTab?>(null)
-    val previousTab: StateFlow<MainTab?> = _previousTab.asStateFlow()
 
     private fun updateCanNavigateBack() {
         val cur = _currentTab.value
@@ -2688,11 +2693,6 @@ class MeshMainViewModel(
             }
         }
     }
-
-    private val isForegroundActive = java.util.concurrent.atomic.AtomicBoolean(false)
-    private val remoteRefreshMutex = kotlinx.coroutines.sync.Mutex()
-    private val liveRefreshLock = Any()
-    private var liveAutoRefreshJob: kotlinx.coroutines.Job? = null
 
     fun setForegroundLiveAutoRefreshActive(active: Boolean) {
         isForegroundActive.set(active)
