@@ -153,6 +153,8 @@ fun MarksScreen(viewModel: MeshMainViewModel) {
     val subjectCustomization by SubjectCustomizationStore.state.collectAsState()
     val spoilerState by ru.mesh.expressive.data.local.MarkSpoilerStore.state.collectAsState()
     var showWrappedDialog by remember { mutableStateOf(false) }
+    var showRouletteSheet by remember { mutableStateOf(false) }
+    var showMeshRadarSheet by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         ru.mesh.expressive.data.local.MarkSpoilerStore.load(context)
     }
@@ -792,6 +794,48 @@ fun MarksScreen(viewModel: MeshMainViewModel) {
                                         Icon(
                                             imageVector = Icons.Rounded.AutoAwesome,
                                             contentDescription = "Итоги периода",
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    },
+                                    shape = PillShape
+                                )
+
+                                FilterChip(
+                                    selected = false,
+                                    onClick = { showRouletteSheet = true },
+                                    label = {
+                                        Text(
+                                            text = "Рулетка",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Casino,
+                                            contentDescription = "Спойлер-рулетка оценок",
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    },
+                                    shape = PillShape
+                                )
+
+                                FilterChip(
+                                    selected = false,
+                                    onClick = { showMeshRadarSheet = true },
+                                    label = {
+                                        Text(
+                                            text = "Радар МЭШ",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Radar,
+                                            contentDescription = "Аналитика из данных МЭШ",
                                             modifier = Modifier.size(15.dp)
                                         )
                                     },
@@ -2087,6 +2131,31 @@ fun MarksScreen(viewModel: MeshMainViewModel) {
             subjects = displaySubjectSummaries,
             periodLabel = selectedPeriod.title.ifBlank { "Текущий период" },
             onDismiss = { showWrappedDialog = false }
+        )
+    }
+
+    if (showRouletteSheet) {
+        val rouletteCards = remember(displaySubjectSummaries) {
+            displaySubjectSummaries
+                .flatMap { s -> s.marks.map { m -> ru.mesh.expressive.ui.components.RouletteMarkCard(s.subject, m) } }
+                .sortedByDescending { it.mark.date }
+                .take(12)
+        }
+        ru.mesh.expressive.ui.components.SpoilerPackRouletteSheet(
+            cards = rouletteCards,
+            onDismiss = { showRouletteSheet = false }
+        )
+    }
+
+    if (showMeshRadarSheet) {
+        val academicClassRanks by viewModel.academicClassRanks.collectAsState()
+        ru.mesh.expressive.ui.components.MeshDataIntelligenceSheet(
+            subjects = displaySubjectSummaries,
+            academicClassRanks = academicClassRanks,
+            roundingLimits = roundingLimits,
+            showWeightedGpa = showWeightedGpa,
+            isAntiStress = isAntiStress,
+            onDismiss = { showMeshRadarSheet = false }
         )
     }
 

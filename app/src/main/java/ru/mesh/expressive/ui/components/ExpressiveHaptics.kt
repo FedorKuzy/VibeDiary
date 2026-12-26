@@ -105,6 +105,20 @@ object ExpressiveHaptics {
         perform(view, enabled, constant)
     }
 
+    /**
+     * Уникальный тактильный отклик под каждую оценку (v5.8.0):
+     * 5 = радостный CONFIRM, 4 = чёткий SEGMENT_TICK, 3 = CONTEXT_CLICK, 2 = тяжёлый REJECT.
+     */
+    fun gradeImpact(view: View, grade: Int, enabled: Boolean = true) {
+        when {
+            grade >= 5 -> confirm(view, enabled)
+            grade == 4 -> tabSwitch(view, enabled)
+            grade == 3 -> tap(view, enabled)
+            grade in 1..2 -> reject(view, enabled)
+            else -> tap(view, enabled)
+        }
+    }
+
     private fun perform(view: View, enabled: Boolean, feedbackConstant: Int) {
         if (!enabled || view.isInEditMode) return
         runCatching {

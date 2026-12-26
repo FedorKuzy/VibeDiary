@@ -13,9 +13,9 @@ import ru.mesh.expressive.util.ThemePresetShareCodec
 class ThemeStudioPresetsTest {
 
     @Test
-    fun hasExactlyTwelveCuratedPresetsWithUniqueIds() {
+    fun hasExactlyTwentyFourCuratedPresetsWithUniqueIds() {
         val presets = AuroraThemePresets.presets
-        assertEquals(12, presets.size)
+        assertEquals(24, presets.size)
 
         val ids = presets.map { it.id }
         assertTrue(ids.all { it.isNotBlank() })

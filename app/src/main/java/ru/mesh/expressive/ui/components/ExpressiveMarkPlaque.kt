@@ -254,7 +254,9 @@ fun ExpressiveMarkPlaque(
     val weightSuper = if (mark.weight > 1.0) formatWeightSuperscript(mark.weight) else ""
 
     val isCorrected = mark.isPointCorrected || mark.hasCorrection || mark.rawValue.contains("*")
+    val visualCfg by ru.mesh.expressive.data.local.VisualCustomizationStore.state.collectAsState()
     val shouldShimmerFive = badgeStyle.liveAnimationsEnabled && badgeStyle.shimmerOnFives && !isPt && effVal == 5
+    val gyroTilt by rememberGyroscopeTilt(enabled = shouldShimmerFive && visualCfg.gyroHoloSheenEnabled)
     val shouldPulsePoint = badgeStyle.liveAnimationsEnabled && badgeStyle.pulseOnPoints && isPt && !isExpired
 
     val shimmerOffset = if (shouldShimmerFive) {
@@ -298,21 +300,39 @@ fun ExpressiveMarkPlaque(
             .clip(resolvedShape)
             .drawWithContent {
                 drawContent()
-                if (shouldShimmerFive && shimmerOffset in -1.1f..2.1f) {
+                if (shouldShimmerFive) {
                     val w = this.size.width
                     val h = this.size.height
-                    val startX = w * shimmerOffset
-                    drawRect(
-                        brush = Brush.linearGradient(
-                            colors = listOf(
-                                Color.Transparent,
-                                Color.White.copy(alpha = if (isDark) 0.24f else 0.42f),
-                                Color.Transparent
-                            ),
-                            start = Offset(startX - w * 0.45f, 0f),
-                            end = Offset(startX + w * 0.45f, h)
+                    if (visualCfg.gyroHoloSheenEnabled && (kotlin.math.abs(gyroTilt.rollNorm) > 0.02f || kotlin.math.abs(gyroTilt.pitchNorm) > 0.02f)) {
+                        val sheenP = GyroTiltMath.computeSheenProgress(gyroTilt.rollNorm, gyroTilt.pitchNorm)
+                        val startX = w * (sheenP * 1.6f - 0.3f)
+                        drawRect(
+                            brush = Brush.linearGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    Color(0x30A78BFA),
+                                    Color.White.copy(alpha = if (isDark) 0.32f else 0.50f),
+                                    Color(0x3038BDF8),
+                                    Color.Transparent
+                                ),
+                                start = Offset(startX - w * 0.55f, 0f),
+                                end = Offset(startX + w * 0.55f, h)
+                            )
                         )
-                    )
+                    } else if (shimmerOffset in -1.1f..2.1f) {
+                        val startX = w * shimmerOffset
+                        drawRect(
+                            brush = Brush.linearGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    Color.White.copy(alpha = if (isDark) 0.24f else 0.42f),
+                                    Color.Transparent
+                                ),
+                                start = Offset(startX - w * 0.45f, 0f),
+                                end = Offset(startX + w * 0.45f, h)
+                            )
+                        )
+                    }
                 }
             }
             .privacyCategoryBlur(

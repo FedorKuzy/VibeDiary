@@ -324,6 +324,7 @@ class MainActivity : ComponentActivity() {
         ru.mesh.expressive.data.local.FriendScheduleStore.load(applicationContext)
         ru.mesh.expressive.data.local.MarkBadgeStyleStore.load(applicationContext)
         ru.mesh.expressive.data.local.UiMotionStyleStore.load(applicationContext)
+        ru.mesh.expressive.data.local.VisualCustomizationStore.load(applicationContext)
 
         if (ru.mesh.expressive.worker.CdzEveningPlannerWorker.isEnabled(this)) {
             ru.mesh.expressive.worker.CdzEveningPlannerWorker.schedule(
@@ -2058,6 +2059,27 @@ MainTab.FRIEND_SCHEDULE -> "Расписание друга"
                         .weight(1f)
                         .fillMaxWidth()
                 ) {
+                val v59VisualCfg by ru.mesh.expressive.data.local.VisualCustomizationStore.state.collectAsState()
+                if (currentTab != MainTab.AUTH) {
+                    val customGrad = ru.mesh.expressive.data.local.BUILTIN_AURORA_GRADIENTS
+                        .firstOrNull { it.id == v59VisualCfg.customAuroraGradientId }
+                    if (customGrad != null && customGrad.colorsArgb.size >= 2) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    androidx.compose.ui.graphics.Brush.linearGradient(
+                                        customGrad.colorsArgb.map { Color(it).copy(alpha = 0.35f) }
+                                    )
+                                )
+                        )
+                    }
+                    if (v59VisualCfg.liveBackdrop != ru.mesh.expressive.data.local.LiveBackdropStyle.NONE) {
+                        ru.mesh.expressive.ui.components.LiveBackdropOverlay(
+                            style = v59VisualCfg.liveBackdrop
+                        )
+                    }
+                }
                 if (isSnowEnabled && !snowOverCards && snowMode != ru.mesh.expressive.ui.components.SnowMode.HEADER && currentTab != MainTab.AUTH) {
                     ru.mesh.expressive.ui.components.SnowfallOverlay(
                         mode = snowMode,

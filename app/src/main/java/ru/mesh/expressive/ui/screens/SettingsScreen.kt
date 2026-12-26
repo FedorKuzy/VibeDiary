@@ -43,6 +43,7 @@ import ru.mesh.expressive.data.local.VibeAdvancedSettingsStore
 import ru.mesh.expressive.data.model.PrivacyMaskCategory
 import ru.mesh.expressive.data.notifications.EveningBackpackReminderManager
 import ru.mesh.expressive.data.notifications.HotPointsReminderManager
+import ru.mesh.expressive.ui.components.gyroParallax3D
 import ru.mesh.expressive.util.MoskvenokQrScheduleStore
 import ru.mesh.expressive.util.ProfileNameFormatter
 import ru.mesh.expressive.util.ScheduleChangeNotificationHelper
@@ -1115,6 +1116,212 @@ fun SettingsScreen(
                             isChecked = motionStyle.mergeDoubleLessons,
                             onCheckedChange = { ru.mesh.expressive.data.local.UiMotionStyleStore.setMergeDoubleLessons(context, it) }
                         )
+
+                        // ==================== v5.8.0: Визуальный движок, Гироскоп 3D и Кастомизация ====================
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                        val visualCfg by ru.mesh.expressive.data.local.VisualCustomizationStore.state.collectAsState()
+                        val previewGyroTilt by ru.mesh.expressive.ui.components.rememberGyroscopeTilt(enabled = visualCfg.gyroTiltEnabled)
+                        val settingsView = androidx.compose.ui.platform.LocalView.current
+                        val settingsHapticsOn = ru.mesh.expressive.ui.components.LocalHapticFeedbackEnabled.current
+
+                        Text(
+                            text = "Гироскоп 3D и Визуальный движок",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+
+                        var showDesignStudioHub by remember { mutableStateOf(false) }
+                        Surface(
+                            onClick = { showDesignStudioHub = true },
+                            shape = RoundedCornerShape(18.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Открыть Дизайн-студию Vibe",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                                    )
+                                    Text(
+                                        text = "8 материалов • 5 живых фонов • 3D-трасса • Bento 2D",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.ChevronRight,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                            }
+                        }
+                        if (showDesignStudioHub) {
+                            ru.mesh.expressive.ui.components.DesignStudioHubSheet(
+                                onOpenThemePresets = { showThemeStudioSheet = true },
+                                onDismiss = { showDesignStudioHub = false }
+                            )
+                        }
+
+                        // Живая 3D-карточка предпросмотра (реагирует на наклон телефона прямо здесь!)
+                        Surface(
+                            shape = RoundedCornerShape(visualCfg.cardCornerRadiusDp.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.82f),
+                            border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(86.dp)
+                                .gyroParallax3D(
+                                    tilt = previewGyroTilt,
+                                    enabled = visualCfg.gyroTiltEnabled,
+                                    intensity = visualCfg.gyroIntensity,
+                                    withHoloSheen = visualCfg.gyroHoloSheenEnabled
+                                )
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column {
+                                    Text(
+                                        text = "Наклони телефон — 3D-блик",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                    Text(
+                                        text = "Углы ${visualCfg.cardCornerRadiusDp}dp • Интенсивность ${(visualCfg.gyroIntensity * 100).toInt()}%",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                                    )
+                                }
+                                Text(
+                                    text = "5",
+                                    style = MaterialTheme.typography.headlineLarge,
+                                    fontWeight = FontWeight.Black,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+
+                        SettingsToggleRow(
+                            icon = Icons.Rounded.ScreenRotation,
+                            title = "3D-параллакс от гироскопа",
+                            subtitle = "Живой наклон карточек в Спойлер-рулетке, Vibe Wrapped и предпросмотре",
+                            isChecked = visualCfg.gyroTiltEnabled,
+                            onCheckedChange = { checked ->
+                                ru.mesh.expressive.data.local.VisualCustomizationStore.update(context) { it.copy(gyroTiltEnabled = checked) }
+                            }
+                        )
+                        SettingsToggleRow(
+                            icon = Icons.Rounded.AutoAwesome,
+                            title = "Голографический блик на «5» от наклона",
+                            subtitle = "Радужный световой перелив на пятёрках двигается при наклоне телефона",
+                            isChecked = visualCfg.gyroHoloSheenEnabled,
+                            onCheckedChange = { checked ->
+                                ru.mesh.expressive.data.local.VisualCustomizationStore.update(context) { it.copy(gyroHoloSheenEnabled = checked) }
+                            }
+                        )
+                        if (visualCfg.gyroTiltEnabled) {
+                            Column {
+                                Text(
+                                    text = "Сила 3D-наклона: ${(visualCfg.gyroIntensity * 100).toInt()}%",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Slider(
+                                    value = visualCfg.gyroIntensity,
+                                    onValueChange = { v ->
+                                        ru.mesh.expressive.data.local.VisualCustomizationStore.update(context) { it.copy(gyroIntensity = v) }
+                                    },
+                                    valueRange = 0.2f..1.5f
+                                )
+                            }
+                        }
+                        SettingsToggleRow(
+                            icon = Icons.Rounded.Vibration,
+                            title = "Уникальный вибро-отклик под оценку",
+                            subtitle = "Свой тактильный паттерн на 5 (радостный), 4, 3 и 2 (тяжёлый)",
+                            isChecked = visualCfg.perGradeHapticsEnabled,
+                            onCheckedChange = { checked ->
+                                ru.mesh.expressive.data.local.VisualCustomizationStore.update(context) { it.copy(perGradeHapticsEnabled = checked) }
+                            }
+                        )
+                        if (visualCfg.perGradeHapticsEnabled) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                listOf(5, 4, 3, 2).forEach { g ->
+                                    FilterChip(
+                                        selected = false,
+                                        onClick = {
+                                            ru.mesh.expressive.ui.components.ExpressiveHaptics.gradeImpact(settingsView, g, settingsHapticsOn)
+                                        },
+                                        label = { Text("Тест «$g»") },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                        }
+                        Column {
+                            Text(
+                                text = "Скругление карточек: ${visualCfg.cardCornerRadiusDp} dp",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Slider(
+                                value = visualCfg.cardCornerRadiusDp.toFloat(),
+                                onValueChange = { v ->
+                                    ru.mesh.expressive.data.local.VisualCustomizationStore.update(context) { it.copy(cardCornerRadiusDp = v.toInt()) }
+                                },
+                                valueRange = 10f..28f,
+                                steps = 8
+                            )
+                        }
+                        SettingsToggleRow(
+                            icon = Icons.Rounded.Bedtime,
+                            title = "Авто-AMOLED ночью (21:00–07:00)",
+                            subtitle = "Автоматически включает чистый чёрный OLED-фон в вечернее время",
+                            isChecked = visualCfg.autoNightAmoledEnabled,
+                            onCheckedChange = { checked ->
+                                ru.mesh.expressive.data.local.VisualCustomizationStore.update(context) { it.copy(autoNightAmoledEnabled = checked) }
+                            }
+                        )
+                        Text(
+                            text = "Кастомный градиент Aurora",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            ru.mesh.expressive.data.local.BUILTIN_AURORA_GRADIENTS.forEach { grad ->
+                                FilterChip(
+                                    selected = visualCfg.customAuroraGradientId == grad.id,
+                                    onClick = {
+                                        ru.mesh.expressive.data.local.VisualCustomizationStore.update(context) { it.copy(customAuroraGradientId = grad.id) }
+                                    },
+                                    label = { Text(grad.title) }
+                                )
+                            }
+                        }
                     }
                 }
             }

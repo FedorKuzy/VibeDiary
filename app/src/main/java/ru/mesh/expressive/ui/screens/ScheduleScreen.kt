@@ -1180,9 +1180,9 @@ fun ScheduleScreen(viewModel: MeshMainViewModel) {
                             }
                         }
 
-                        // Переключатель вида расписания: Дорожная карта / Список
+                        // Переключатель вида расписания: 3D Трасса / Дорожная карта / TikTok Bento / Список (v5.9.0)
                         Spacer(modifier = Modifier.height(8.dp))
-                        val isRoadmapMode = advSettings.scheduleViewMode != "LIST"
+                        val activeSchedMode = advSettings.scheduleViewMode.ifBlank { "ROADMAP" }
                         Surface(
                             shape = PillShape,
                             color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -1191,19 +1191,21 @@ fun ScheduleScreen(viewModel: MeshMainViewModel) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
                                     .padding(3.dp),
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 listOf(
-                                    Triple("ROADMAP", "Дорожная карта", Icons.Rounded.Timeline),
+                                    Triple("ROADMAP_3D", "3D Трасса", Icons.Rounded.DirectionsCar),
+                                    Triple("ROADMAP", "Карта", Icons.Rounded.Timeline),
+                                    Triple("TIKTOK_BENTO", "Bento 2D", Icons.Rounded.Dashboard),
                                     Triple("LIST", "Список", Icons.Rounded.ViewAgenda)
                                 ).forEach { (modeId, label, icon) ->
-                                    val selected = (modeId == "ROADMAP") == isRoadmapMode
+                                    val selected = activeSchedMode == modeId
                                     Surface(
                                         shape = PillShape,
                                         color = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
                                         modifier = Modifier
-                                            .weight(1f)
                                             .clip(PillShape)
                                             .clickable {
                                                 if (!selected) {
@@ -1524,6 +1526,36 @@ fun ScheduleScreen(viewModel: MeshMainViewModel) {
                         title = "Здесь ничего нет",
                         subtitle = "На выбранный день уроков в расписании нет",
                         icon = Icons.Rounded.CalendarToday
+                    )
+                }
+            } else if (advSettings.scheduleViewMode == "ROADMAP_3D") {
+                item(key = "schedule_3d_highway_$selectedDayIndex") {
+                    val visualCfg by ru.mesh.expressive.data.local.VisualCustomizationStore.state.collectAsState()
+                    val nowMin = currentNowTime.hour * 60 + currentNowTime.minute
+                    val vehicle = ru.mesh.expressive.ui.components.RoadVehicleStyle.fromId(visualCfg.roadVehicleId)
+                    ru.mesh.expressive.ui.components.RoadMap3DDrivingCanvas(
+                        lessons = lessons,
+                        nowMinutes = nowMin,
+                        vehicle = vehicle,
+                        onSelectVehicle = { v ->
+                            ru.mesh.expressive.data.local.VisualCustomizationStore.update(context) {
+                                it.copy(roadVehicleId = v.id)
+                            }
+                        },
+                        onLessonClick = { clicked ->
+                            val lessonWithDate = if (clicked.date.isBlank()) clicked.copy(date = selectedDateStr) else clicked
+                            viewModel.openLessonDetails(lessonWithDate)
+                        }
+                    )
+                }
+            } else if (advSettings.scheduleViewMode == "TIKTOK_BENTO") {
+                item(key = "schedule_tiktok_bento_$selectedDayIndex") {
+                    ru.mesh.expressive.ui.components.TikTokBentoScheduleView(
+                        lessons = lessons,
+                        onLessonClick = { clicked ->
+                            val lessonWithDate = if (clicked.date.isBlank()) clicked.copy(date = selectedDateStr) else clicked
+                            viewModel.openLessonDetails(lessonWithDate)
+                        }
                     )
                 }
             } else if (advSettings.scheduleViewMode != "LIST") {
