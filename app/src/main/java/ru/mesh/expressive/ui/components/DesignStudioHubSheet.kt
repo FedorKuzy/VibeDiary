@@ -24,7 +24,8 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.ScreenRotation
-import androidx.compose.material.icons.rounded.ViewQuilt
+import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material.icons.automirrored.rounded.ViewQuilt
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -52,11 +53,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import ru.mesh.expressive.data.local.BUILTIN_AURORA_GRADIENTS
+import ru.mesh.expressive.data.local.EdgeGlowStyle
 import ru.mesh.expressive.data.local.LiveBackdropStyle
 import ru.mesh.expressive.data.local.MotionPersonality
 import ru.mesh.expressive.data.local.ScheduleLayoutStyle
 import ru.mesh.expressive.data.local.SurfaceMaterialPreset
+import ru.mesh.expressive.data.local.TapEffectStyle
 import ru.mesh.expressive.data.local.UiDensityMode
+import ru.mesh.expressive.data.local.UiDesignLanguage
 import ru.mesh.expressive.data.local.UiMotionStyleStore
 import ru.mesh.expressive.data.local.VisualCustomizationStore
 import ru.mesh.expressive.ui.theme.ExpressiveBottomSheetShape
@@ -87,8 +91,9 @@ fun DesignStudioHubSheet(
 
     val tabs = listOf(
         "Материалы" to Icons.Rounded.Layers,
+        "Касания" to Icons.Rounded.TouchApp,
         "Фоны" to Icons.Rounded.Palette,
-        "Раскладки" to Icons.Rounded.ViewQuilt,
+        "Раскладки" to Icons.AutoMirrored.Rounded.ViewQuilt,
         "Гироскоп" to Icons.Rounded.ScreenRotation
     )
 
@@ -278,6 +283,98 @@ fun DesignStudioHubSheet(
                 }
 
                 1 -> {
+                    Text("Эффект при тапе под пальцем (8 стилей)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = "Появляется при каждом нажатии по любой кнопке или экрану — выбери и тапни в любом месте!",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    TapEffectStyle.entries.chunked(2).forEach { pair ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            pair.forEach { fx ->
+                                val selected = visualCfg.tapEffect == fx
+                                Surface(
+                                    onClick = {
+                                        ExpressiveHaptics.tap(view, hapticsOn)
+                                        VisualCustomizationStore.update(context) { it.copy(tapEffect = fx) }
+                                    },
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = if (selected) MaterialTheme.colorScheme.primaryContainer
+                                    else MaterialTheme.colorScheme.surfaceContainerLow,
+                                    border = BorderStroke(
+                                        width = if (selected) 1.5.dp else 1.dp,
+                                        color = if (selected) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                                    ),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(
+                                        text = fx.title,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Световой шлейф за пальцем", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                            Text("Хвост кометы при свайпе и скролле", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(
+                            checked = visualCfg.fingerTrailEnabled,
+                            onCheckedChange = { c ->
+                                ExpressiveHaptics.toggle(view, c, hapticsOn)
+                                VisualCustomizationStore.update(context) { it.copy(fingerTrailEnabled = c) }
+                            }
+                        )
+                    }
+                    Text("Живая OLED-рамка экрана (Edge Glow)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        EdgeGlowStyle.entries.forEach { glow ->
+                            FilterChip(
+                                selected = visualCfg.edgeGlow == glow,
+                                onClick = {
+                                    ExpressiveHaptics.tabSwitch(view, hapticsOn)
+                                    VisualCustomizationStore.update(context) { it.copy(edgeGlow = glow) }
+                                },
+                                label = { Text(glow.title) }
+                            )
+                        }
+                    }
+                    Text("Стиль дизайна интерфейса (6 языков)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        UiDesignLanguage.entries.forEach { lang ->
+                            FilterChip(
+                                selected = visualCfg.designLanguage == lang,
+                                onClick = {
+                                    ExpressiveHaptics.tabSwitch(view, hapticsOn)
+                                    VisualCustomizationStore.update(context) { it.copy(designLanguage = lang) }
+                                },
+                                label = { Text(lang.title) }
+                            )
+                        }
+                    }
+                }
+
+                2 -> {
                     Text("Живой анимированный фон", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -337,7 +434,7 @@ fun DesignStudioHubSheet(
                     }
                 }
 
-                2 -> {
+                3 -> {
                     Text("Стиль расписания", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -346,7 +443,19 @@ fun DesignStudioHubSheet(
                         ScheduleLayoutStyle.entries.forEach { layout ->
                             FilterChip(
                                 selected = visualCfg.scheduleLayout == layout,
-                                onClick = { VisualCustomizationStore.update(context) { it.copy(scheduleLayout = layout) } },
+                                onClick = {
+                                    ExpressiveHaptics.tabSwitch(view, hapticsOn)
+                                    VisualCustomizationStore.update(context) { it.copy(scheduleLayout = layout) }
+                                    val modeId = when (layout) {
+                                        ScheduleLayoutStyle.ROADMAP_3D -> "ROADMAP_3D"
+                                        ScheduleLayoutStyle.TIKTOK_BENTO -> "TIKTOK_BENTO"
+                                        ScheduleLayoutStyle.CLASSIC_LIST -> "LIST"
+                                        ScheduleLayoutStyle.ROADMAP_CLASSIC -> "ROADMAP"
+                                    }
+                                    ru.mesh.expressive.data.local.VibeAdvancedSettingsStore.update(context) {
+                                        it.copy(scheduleViewMode = modeId)
+                                    }
+                                },
                                 label = { Text(layout.title) }
                             )
                         }

@@ -283,6 +283,8 @@ data class VibeAdvancedSettings(
         moskvenokBeforeLastLessonEndMin = moskvenokBeforeLastLessonEndMin.coerceIn(0, 60),
         scheduleViewMode = when (scheduleViewMode?.trim()?.uppercase()) {
             "LIST" -> "LIST"
+            "ROADMAP_3D" -> "ROADMAP_3D"
+            "TIKTOK_BENTO" -> "TIKTOK_BENTO"
             else -> "ROADMAP"
         },
         uiCardCornerRadiusDp = uiCardCornerRadiusDp.coerceIn(12, 32),

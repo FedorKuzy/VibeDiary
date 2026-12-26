@@ -39,5 +39,14 @@ class Vibe58VisualEngineTest {
         assertEquals("Вы", VisualCustomizationMath.maskClassmateName(5, isCurrentUser = true))
         assertEquals("Ученик 5", VisualCustomizationMath.maskClassmateName(5, isCurrentUser = false))
         assertTrue(BUILTIN_AURORA_GRADIENTS.size >= 9)
+
+        assertEquals(
+            "ROADMAP_3D",
+            ru.mesh.expressive.data.local.VibeAdvancedSettings(scheduleViewMode = "ROADMAP_3D").normalized().scheduleViewMode
+        )
+        assertEquals(
+            "TIKTOK_BENTO",
+            ru.mesh.expressive.data.local.VibeAdvancedSettings(scheduleViewMode = "TIKTOK_BENTO").normalized().scheduleViewMode
+        )
     }
 }

@@ -46,6 +46,33 @@ enum class ScheduleLayoutStyle(val title: String) {
     CLASSIC_LIST("Список")
 }
 
+enum class TapEffectStyle(val title: String) {
+    NONE("Выкл"),
+    NEON_RIPPLE("Неон-кольца"),
+    SPARK_BURST("Искры и звёзды"),
+    CONFETTI_POP("Конфетти"),
+    CYBER_PIXELS("Кибер-пиксели"),
+    LIQUID_DROP("Водная капля"),
+    HEARTS_POP("Сердечки"),
+    LIGHTNING_ARC("Молния")
+}
+
+enum class EdgeGlowStyle(val title: String) {
+    NONE("Выкл"),
+    NEON_BREATH("Неон-дыхание"),
+    RAINBOW_FLOW("Радужный край"),
+    CYBER_CORNERS("Кибер-углы HUD")
+}
+
+enum class UiDesignLanguage(val title: String, val subtitle: String) {
+    MATERIAL_EXPRESSIVE("M3 Expressive", "Пружины и мягкие формы"),
+    IOS_LIQUID("iOS Liquid", "Стекло и воздушность"),
+    NEO_BRUTALISM("Neo-Brutalism", "Контрастные грани"),
+    NOTHING_OS("Nothing OS", "Точечный минимализм"),
+    CYBERPUNK_HUD("Cyberpunk HUD", "Неон и кибер-сетка"),
+    SOFT_CLAY("Soft Clay", "Объёмный пастельный стиль")
+}
+
 data class CustomAuroraGradientPreset(
     val id: String,
     val title: String,
@@ -79,7 +106,11 @@ data class VisualCustomizationState(
     val materialDepth: Float = 0.65f,
     val liveBackdrop: LiveBackdropStyle = LiveBackdropStyle.NONE,
     val scheduleLayout: ScheduleLayoutStyle = ScheduleLayoutStyle.ROADMAP_CLASSIC,
-    val roadVehicleId: String = "car"
+    val roadVehicleId: String = "car",
+    val tapEffect: TapEffectStyle = TapEffectStyle.SPARK_BURST,
+    val fingerTrailEnabled: Boolean = false,
+    val edgeGlow: EdgeGlowStyle = EdgeGlowStyle.NONE,
+    val designLanguage: UiDesignLanguage = UiDesignLanguage.MATERIAL_EXPRESSIVE
 )
 
 object VisualCustomizationMath {
@@ -113,6 +144,10 @@ object VisualCustomizationStore {
     private const val K_BACKDROP = "live_backdrop_v59"
     private const val K_SCHED_LAYOUT = "schedule_layout_v59"
     private const val K_VEHICLE = "road_vehicle_v59"
+    private const val K_TAP_FX = "tap_fx_v510"
+    private const val K_TRAIL = "finger_trail_v510"
+    private const val K_EDGE_GLOW = "edge_glow_v510"
+    private const val K_DESIGN_LANG = "design_lang_v510"
 
     private val _state = MutableStateFlow(VisualCustomizationState())
     val state: StateFlow<VisualCustomizationState> = _state.asStateFlow()
@@ -140,6 +175,15 @@ object VisualCustomizationStore {
             val schedLayout = ScheduleLayoutStyle.entries.firstOrNull {
                 it.name == p.getString(K_SCHED_LAYOUT, ScheduleLayoutStyle.ROADMAP_CLASSIC.name)
             } ?: ScheduleLayoutStyle.ROADMAP_CLASSIC
+            val tapFx = TapEffectStyle.entries.firstOrNull {
+                it.name == p.getString(K_TAP_FX, TapEffectStyle.SPARK_BURST.name)
+            } ?: TapEffectStyle.SPARK_BURST
+            val edgeGlow = EdgeGlowStyle.entries.firstOrNull {
+                it.name == p.getString(K_EDGE_GLOW, EdgeGlowStyle.NONE.name)
+            } ?: EdgeGlowStyle.NONE
+            val designLang = UiDesignLanguage.entries.firstOrNull {
+                it.name == p.getString(K_DESIGN_LANG, UiDesignLanguage.MATERIAL_EXPRESSIVE.name)
+            } ?: UiDesignLanguage.MATERIAL_EXPRESSIVE
             _state.value = VisualCustomizationState(
                 gyroTiltEnabled = p.getBoolean(K_GYRO_TILT, true),
                 gyroHoloSheenEnabled = p.getBoolean(K_GYRO_HOLO, true),
@@ -155,7 +199,11 @@ object VisualCustomizationStore {
                 materialDepth = p.getFloat(K_MATERIAL_DEPTH, 0.65f).coerceIn(0f, 1f),
                 liveBackdrop = backdrop,
                 scheduleLayout = schedLayout,
-                roadVehicleId = p.getString(K_VEHICLE, "car").orEmpty().ifBlank { "car" }
+                roadVehicleId = p.getString(K_VEHICLE, "car").orEmpty().ifBlank { "car" },
+                tapEffect = tapFx,
+                fingerTrailEnabled = p.getBoolean(K_TRAIL, false),
+                edgeGlow = edgeGlow,
+                designLanguage = designLang
             )
             loaded = true
         }
@@ -186,6 +234,10 @@ object VisualCustomizationStore {
             .putString(K_BACKDROP, next.liveBackdrop.name)
             .putString(K_SCHED_LAYOUT, next.scheduleLayout.name)
             .putString(K_VEHICLE, next.roadVehicleId)
+            .putString(K_TAP_FX, next.tapEffect.name)
+            .putBoolean(K_TRAIL, next.fingerTrailEnabled)
+            .putString(K_EDGE_GLOW, next.edgeGlow.name)
+            .putString(K_DESIGN_LANG, next.designLanguage.name)
             .apply()
     }
 }

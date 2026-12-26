@@ -467,11 +467,16 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            val rootVisualCfg by ru.mesh.expressive.data.local.VisualCustomizationStore.state.collectAsState()
+            val effectiveAmoledDark = isAmoledDark || (
+                rootVisualCfg.autoNightAmoledEnabled &&
+                    ru.mesh.expressive.data.local.VisualCustomizationMath.isNightAmoledWindow()
+                )
             ru.mesh.expressive.ui.components.ThemeRevealHost {
                 MeshExpressiveTheme(
                     darkTheme = useDarkTheme,
                     dynamicColor = isMonetEnabled,
-                    amoledDark = isAmoledDark,
+                    amoledDark = effectiveAmoledDark,
                     accentId = accentPresetId,
                     customAccentArgb = customAccentArgb,
                     wallpaperAccentArgb = wallpaperAccentArgb,
@@ -511,6 +516,11 @@ class MainActivity : ComponentActivity() {
                             modifier = Modifier.fillMaxSize(),
                             color = MaterialTheme.colorScheme.background
                         ) {
+                            ru.mesh.expressive.ui.components.GlobalTouchFxWrapper(
+                                tapEffect = rootVisualCfg.tapEffect,
+                                fingerTrailEnabled = rootVisualCfg.fingerTrailEnabled,
+                                edgeGlow = rootVisualCfg.edgeGlow
+                            ) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
@@ -542,6 +552,7 @@ class MainActivity : ComponentActivity() {
                                     onToggleCategory = { category, hidden -> mainViewModel.setPrivacyCategory(category, hidden) },
                                     onSelectPreset = { preset -> mainViewModel.applyPrivacyPreset(preset) }
                                 )
+                            }
                             }
                         }
                     }
