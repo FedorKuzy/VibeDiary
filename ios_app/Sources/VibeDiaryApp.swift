@@ -31,6 +31,8 @@ struct RootTabView: View {
                     .tabItem { Label("ДЗ", systemImage: "checklist") }
                 RatingView()
                     .tabItem { Label("Рейтинг", systemImage: "trophy.fill") }
+                InAppBrowserView()
+                    .tabItem { Label("Браузер", systemImage: "globe") }
                 SettingsView()
                     .tabItem { Label("Дизайн", systemImage: "sparkles") }
             }

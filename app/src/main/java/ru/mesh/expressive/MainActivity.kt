@@ -1448,6 +1448,15 @@ fun MeshMainApp(
                                     }
                                 )
                             }
+                            DrawerMenuItem(
+                                icon = Icons.Rounded.Public,
+                                label = "Браузер (DoH)",
+                                isSelected = false,
+                                onClick = {
+                                    coroutineScope.launch { drawerState.close() }
+                                    ru.mesh.expressive.data.local.InAppBrowserBus.open()
+                                }
+                            )
 
                             Spacer(modifier = Modifier.height(20.dp))
                         }
@@ -2589,6 +2598,14 @@ MainTab.FRIEND_SCHEDULE -> FriendScheduleScreen(viewModel = viewModel)
                     showDockTabsDialog = false
                 },
                 onDismiss = { showDockTabsDialog = false }
+            )
+        }
+
+        val pendingBrowserUrl by ru.mesh.expressive.data.local.InAppBrowserBus.pendingUrl.collectAsState()
+        if (pendingBrowserUrl != null) {
+            ru.mesh.expressive.ui.components.TelegramInAppBrowserDialog(
+                initialUrl = pendingBrowserUrl,
+                onDismiss = { ru.mesh.expressive.data.local.InAppBrowserBus.consume() }
             )
         }
 

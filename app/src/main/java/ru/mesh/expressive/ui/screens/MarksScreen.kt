@@ -2161,10 +2161,10 @@ fun MarksScreen(viewModel: MeshMainViewModel) {
             displaySubjectSummaries
                 .flatMap { s -> s.marks.map { m -> ru.mesh.expressive.ui.components.RouletteMarkCard(s.subject, m) } }
                 .sortedByDescending { it.mark.date }
-                .take(12)
         }
         ru.mesh.expressive.ui.components.SpoilerPackRouletteSheet(
             cards = rouletteCards,
+            onRefresh = { viewModel.refreshData() },
             onDismiss = { showRouletteSheet = false }
         )
     }
