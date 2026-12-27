@@ -454,10 +454,12 @@ private fun PolaroidBentoLessonCard(
     }
 
     val stickerSymbol = AESTHETIC_STICKER_SYMBOLS[spec.stickerIndex % AESTHETIC_STICKER_SYMBOLS.size]
+    val mergedCount = lesson.mergedLessons?.size ?: 1
     val cornerStickerText = when {
         lesson.isCanceled -> "✕ Отменён"
         lesson.isOngoing -> "⚡ Сейчас"
         lesson.isControlWork -> "🔥 К/Р"
+        lesson.isMergedPair -> "⛓ Пара ×$mergedCount"
         lesson.isReplaced -> "↻ Замена"
         else -> "$stickerSymbol №${lesson.lessonNumber}"
     }

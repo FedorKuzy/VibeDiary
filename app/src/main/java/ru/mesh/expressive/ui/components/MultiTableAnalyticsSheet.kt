@@ -70,6 +70,7 @@ fun MultiTableAnalyticsSheet(
     academicClassRanks: List<AcademicClassRankItem>,
     roundingLimits: RoundingLimits = RoundingLimits(),
     showWeightedGpa: Boolean = true,
+    onLoadClassRanks: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -167,18 +168,36 @@ fun MultiTableAnalyticsSheet(
                         ru.mesh.expressive.feature.marks.CertificateForecastHelper.compute(predictedGrades)
                     }
 
-                    // 1. Кольцевая диаграмма итоговых оценок (Donut)
+                    // 1. Кольцевая диаграмма итоговых оценок (Donut, кликабельная)
+                    var expandedMySubjects by remember { mutableStateOf(false) }
                     Surface(
+                        onClick = { expandedMySubjects = !expandedMySubjects },
                         shape = RoundedCornerShape(18.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+                        border = BorderStroke(
+                            width = if (expandedMySubjects) 1.5.dp else 1.dp,
+                            color = if (expandedMySubjects) MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+                            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                        ),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
                             modifier = Modifier.padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Text("Статистика итоговых оценок", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Статистика итоговых оценок", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = if (expandedMySubjects) "Свернуть ▲" else "Предметы ▼",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
                             Text(
                                 text = certForecast?.medalLabel ?: "Нет итоговых/прогнозных оценок",
                                 style = MaterialTheme.typography.bodySmall,
@@ -242,6 +261,39 @@ fun MultiTableAnalyticsSheet(
                                             }
                                         }
                                     }
+                                }
+                                if (expandedMySubjects) {
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+                                    subjects.filter { it.averageMark > 0.0 || !it.finalMark.isNullOrBlank() }
+                                        .sortedByDescending { it.averageMark }
+                                        .forEach { s ->
+                                            val g = s.finalMark?.filter { it.isDigit() }?.toIntOrNull()?.takeIf { it in 2..5 }
+                                                ?: roundingLimits.resolveFinalMark(s.averageMark).takeIf { it in 2..5 }
+                                                ?: 2
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Text(
+                                                    text = s.subject,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                Text(
+                                                    text = "${String.format(Locale.US, "%.2f", s.averageMark)} → «$g»",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = when (g) {
+                                                        5 -> androidx.compose.ui.graphics.Color(0xFF22C55E)
+                                                        4 -> androidx.compose.ui.graphics.Color(0xFF3B82F6)
+                                                        3 -> androidx.compose.ui.graphics.Color(0xFFF59E0B)
+                                                        else -> androidx.compose.ui.graphics.Color(0xFFEF4444)
+                                                    }
+                                                )
+                                            }
+                                        }
                                 }
                             }
                         }
@@ -313,7 +365,39 @@ fun MultiTableAnalyticsSheet(
                     val sortedClass = remember(academicClassRanks) {
                         academicClassRanks.filter { it.averageMark > 0.0 }.sortedBy { if (it.rankPlace > 0) it.rankPlace else 999 }
                     }
-                    if (sortedClass.isNotEmpty()) {
+                    if (sortedClass.isEmpty()) {
+                        Surface(
+                            onClick = { onLoadClassRanks?.invoke() },
+                            shape = RoundedCornerShape(18.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Итоговые оценки класса", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        text = "Нажми, чтобы загрузить рейтинг класса из МЭШ",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                Surface(shape = PillShape, color = MaterialTheme.colorScheme.primaryContainer) {
+                                    Text(
+                                        text = "Загрузить",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    )
+                                }
+                            }
+                        }
+                    } else {
                         var expandedClassBreakdown by remember { mutableStateOf(false) }
                         var selectedGradeFilter by remember { mutableStateOf<Int?>(null) }
                         val groupedByGrade = remember(sortedClass, roundingLimits) {
@@ -353,8 +437,8 @@ fun MultiTableAnalyticsSheet(
                                             fontWeight = FontWeight.Bold
                                         )
                                         Text(
-                                            text = if (expandedClassBreakdown) "Нажми на оценку ниже для фильтра"
-                                            else "Нажми на гистограмму — кто на 5 / 4 / 3 / 2",
+                                            text = if (expandedClassBreakdown) "Нажми на оценку ниже для фильтра ▲"
+                                            else "Нажми на гистограмму — кто на 5 / 4 / 3 / 2 ▼",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.primary
                                         )
@@ -364,6 +448,10 @@ fun MultiTableAnalyticsSheet(
                                             val cnt = groupedByGrade[g]?.size ?: 0
                                             if (cnt > 0) {
                                                 Surface(
+                                                    onClick = {
+                                                        expandedClassBreakdown = true
+                                                        selectedGradeFilter = if (selectedGradeFilter == g) null else g
+                                                    },
                                                     shape = PillShape,
                                                     color = when (g) {
                                                         5 -> androidx.compose.ui.graphics.Color(0x2822C55E)

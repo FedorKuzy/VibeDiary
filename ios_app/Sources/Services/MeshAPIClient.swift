@@ -18,6 +18,9 @@ final class MeshStore: ObservableObject {
     @Published var amoledDark: Bool = true
     @Published var liquidGlass: Bool = true
     @Published var accentHex: String = "#7AA2F7"
+    @Published var mergeDoubleLessons: Bool = UserDefaults.standard.object(forKey: "vibe_ios_merge_double") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(mergeDoubleLessons, forKey: "vibe_ios_merge_double") }
+    }
 
     var isAuthorized: Bool { !authToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 

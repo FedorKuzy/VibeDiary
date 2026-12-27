@@ -114,12 +114,75 @@ struct MarksView: View {
 struct ScheduleView: View {
     @EnvironmentObject private var store: MeshStore
 
+    private struct DisplayLesson: Identifiable {
+        let id: String
+        let lessonNumber: Int
+        let subject: String
+        let startTime: String
+        let endTime: String
+        let room: String
+        let teacherName: String
+        let mergedCount: Int
+    }
+
+    private var displayedLessons: [DisplayLesson] {
+        let sorted = store.lessonsToday.sorted { $0.startTime < $1.startTime }
+        guard store.mergeDoubleLessons, sorted.count > 1 else {
+            return sorted.map {
+                DisplayLesson(
+                    id: $0.id, lessonNumber: $0.lessonNumber, subject: $0.subject,
+                    startTime: $0.startTime, endTime: $0.endTime, room: $0.room,
+                    teacherName: $0.teacherName, mergedCount: 1
+                )
+            }
+        }
+        var out: [DisplayLesson] = []
+        var i = 0
+        while i < sorted.count {
+            let cur = sorted[i]
+            var endT = cur.endTime
+            var count = 1
+            while i + 1 < sorted.count {
+                let nxt = sorted[i + 1]
+                let sameSubj = cur.subject.trimmingCharacters(in: .whitespacesAndNewlines)
+                    .caseInsensitiveCompare(nxt.subject.trimmingCharacters(in: .whitespacesAndNewlines)) == .orderedSame
+                let sameRoom = cur.room.isEmpty || nxt.room.isEmpty ||
+                    cur.room.trimmingCharacters(in: .whitespacesAndNewlines)
+                        .caseInsensitiveCompare(nxt.room.trimmingCharacters(in: .whitespacesAndNewlines)) == .orderedSame
+                if sameSubj && sameRoom {
+                    endT = nxt.endTime
+                    count += 1
+                    i += 1
+                } else {
+                    break
+                }
+            }
+            out.append(
+                DisplayLesson(
+                    id: cur.id, lessonNumber: cur.lessonNumber, subject: cur.subject,
+                    startTime: cur.startTime, endTime: endT, room: cur.room,
+                    teacherName: cur.teacherName, mergedCount: count
+                )
+            )
+            i += 1
+        }
+        return out
+    }
+
     var body: some View {
         NavigationStack {
-            List(store.lessonsToday) { lesson in
+            List(displayedLessons) { lesson in
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
                         Text("\(lesson.lessonNumber). \(lesson.subject)").font(.headline)
+                        if lesson.mergedCount > 1 {
+                            Text("Пара ×\(lesson.mergedCount)")
+                                .font(.caption2.bold())
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(store.accentColor.opacity(0.22), in: Capsule())
+                                .foregroundStyle(store.accentColor)
+                        }
                         Spacer()
                         Text("\(lesson.startTime)–\(lesson.endTime)").font(.caption.monospacedDigit())
                     }
@@ -129,11 +192,18 @@ struct ScheduleView: View {
                 }
             }
             .overlay {
-                if store.lessonsToday.isEmpty {
+                if displayedLessons.isEmpty {
                     ContentUnavailableView("Расписание", systemImage: "calendar", description: Text("Потяни вниз, чтобы обновить расписание МЭШ"))
                 }
             }
             .navigationTitle("Расписание")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(store.mergeDoubleLessons ? "⛓ Пары" : "Раздельно") {
+                        store.mergeDoubleLessons.toggle()
+                    }
+                }
+            }
         }
     }
 }

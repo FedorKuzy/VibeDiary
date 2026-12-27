@@ -82,7 +82,8 @@ object IcsCalendarExporter {
 
     /**
      * Объединяет подряд идущие одинаковые уроки (сдвоенные «пары») в одну карточку,
-     * если совпадает предмет, кабинет и перерыв между ними ≤ 25 минут.
+     * если совпадает предмет, совместим кабинет и перерыв между ними ≤ 30 минут.
+     * Сохраняет исходные уроки в [LessonScheduleItem.mergedLessons] (isMergedPair = true).
      */
     fun mergeConsecutiveSameLessons(lessons: List<LessonScheduleItem>): List<LessonScheduleItem> {
         if (lessons.size <= 1) return lessons
@@ -91,19 +92,21 @@ object IcsCalendarExporter {
         var i = 0
         while (i < sorted.size) {
             var current = sorted[i]
-            var mergedCount = 1
+            val group = mutableListOf(current)
             while (i + 1 < sorted.size) {
                 val next = sorted[i + 1]
                 val sameSubject = !current.isCanceled && !next.isCanceled &&
                     current.subject.trim().equals(next.subject.trim(), ignoreCase = true)
-                val sameRoom = current.room.trim().equals(next.room.trim(), ignoreCase = true)
+                val normCurRoom = current.room.trim().lowercase().removePrefix("каб.").removePrefix("каб").trim()
+                val normNextRoom = next.room.trim().lowercase().removePrefix("каб.").removePrefix("каб").trim()
+                val sameRoom = normCurRoom.isEmpty() || normNextRoom.isEmpty() || normCurRoom == normNextRoom
                 val curEnd = parseHm(current.endTime)
                 val nextStart = parseHm(next.startTime)
                 val gapMin = if (curEnd != null && nextStart != null) {
                     (nextStart.toSecondOfDay() - curEnd.toSecondOfDay()) / 60
                 } else 999
-                if (sameSubject && sameRoom && gapMin in 0..25) {
-                    mergedCount++
+                if (sameSubject && sameRoom && gapMin in 0..30) {
+                    group.add(next)
                     val combinedHw = listOfNotNull(
                         current.homework?.trim()?.takeIf { it.isNotBlank() },
                         next.homework?.trim()?.takeIf { it.isNotBlank() && it != current.homework?.trim() }
@@ -112,10 +115,25 @@ object IcsCalendarExporter {
                         current.topic?.trim()?.takeIf { it.isNotBlank() },
                         next.topic?.trim()?.takeIf { it.isNotBlank() && it != current.topic?.trim() }
                     ).joinToString(" / ").ifBlank { null }
+                    val combinedMarks = (current.marks + next.marks).distinctBy { it.id }
+                    val combinedTests = (current.testMaterials + next.testMaterials).distinct()
+                    val combinedFiles = (current.fileMaterials + next.fileMaterials).distinct()
                     current = current.copy(
                         endTime = next.endTime,
+                        endUtcMs = next.endUtcMs ?: current.endUtcMs,
+                        room = current.room.ifBlank { next.room },
+                        teacherName = current.teacherName.ifBlank { next.teacherName },
                         homework = combinedHw,
-                        topic = combinedTopic
+                        topic = combinedTopic,
+                        marks = combinedMarks,
+                        mark = current.mark ?: next.mark,
+                        rawMark = current.rawMark ?: next.rawMark,
+                        isOngoing = current.isOngoing || next.isOngoing,
+                        isControlWork = current.isControlWork || next.isControlWork,
+                        isReplaced = current.isReplaced || next.isReplaced,
+                        testMaterials = combinedTests,
+                        fileMaterials = combinedFiles,
+                        materialsCount = maxOf(current.materialsCount, combinedTests.size + combinedFiles.size)
                     )
                     i++
                 } else {
@@ -123,8 +141,8 @@ object IcsCalendarExporter {
                 }
             }
             result.add(
-                if (mergedCount > 1) {
-                    current.copy(subject = "${current.subject} (×$mergedCount)")
+                if (group.size > 1) {
+                    current.copy(mergedLessons = group)
                 } else {
                     current
                 }

@@ -60,7 +60,7 @@ enum class MotionPersonality(
 data class UiMotionAndToolsState(
     val personality: MotionPersonality = MotionPersonality.SPRING_M3,
     val showMarkSniperBadges: Boolean = true,
-    val mergeDoubleLessons: Boolean = false
+    val mergeDoubleLessons: Boolean = true
 )
 
 object UiMotionStyleStore {
@@ -86,7 +86,7 @@ object UiMotionStyleStore {
                 it.name == prefs.getString(KEY_PERSONALITY, MotionPersonality.SPRING_M3.name)
             } ?: MotionPersonality.SPRING_M3
             val sniper = prefs.getBoolean(KEY_SNIPER, true)
-            val mergeDouble = prefs.getBoolean(KEY_MERGE_DOUBLE, false)
+            val mergeDouble = prefs.getBoolean(KEY_MERGE_DOUBLE, true)
             _state.value = UiMotionAndToolsState(
                 personality = personality,
                 showMarkSniperBadges = sniper,

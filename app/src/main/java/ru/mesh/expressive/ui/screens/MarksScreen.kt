@@ -2183,11 +2183,17 @@ fun MarksScreen(viewModel: MeshMainViewModel) {
 
     if (showMultiTablesSheet) {
         val academicClassRanks by viewModel.academicClassRanks.collectAsState()
+        LaunchedEffect(showMultiTablesSheet) {
+            if (academicClassRanks.isEmpty()) {
+                viewModel.refreshRatingOnly(force = false)
+            }
+        }
         ru.mesh.expressive.ui.components.MultiTableAnalyticsSheet(
             subjects = displaySubjectSummaries,
             academicClassRanks = academicClassRanks,
             roundingLimits = roundingLimits,
             showWeightedGpa = showWeightedGpa,
+            onLoadClassRanks = { viewModel.refreshRatingOnly(force = true) },
             onDismiss = { showMultiTablesSheet = false }
         )
     }
@@ -3925,23 +3931,44 @@ private fun SubjectClassDistributionDiagram(
     roundingLimits: ru.mesh.expressive.data.model.RoundingLimits = ru.mesh.expressive.data.model.RoundingLimits(),
     isDark: Boolean
 ) {
-    val rated = remember(ranks) { ranks.filter { it.averageMark > 0.0 } }
+    val rated = remember(ranks) {
+        ranks.filter { it.averageMark > 0.0 }.sortedByDescending { it.averageMark }
+    }
     if (rated.isEmpty()) return
     val classAvg = remember(rated) { rated.map { it.averageMark }.average() }
     val me = remember(ranks) { ranks.find { it.isCurrentUser } }
-    val bucketCounts = remember(rated, roundingLimits) {
-        val m = linkedMapOf(5 to 0, 4 to 0, 3 to 0, 2 to 0)
+    val groupedByGrade = remember(rated, roundingLimits) {
+        val m = linkedMapOf(
+            5 to mutableListOf<ru.mesh.expressive.data.model.AcademicClassRankItem>(),
+            4 to mutableListOf(),
+            3 to mutableListOf(),
+            2 to mutableListOf()
+        )
         rated.forEach { r ->
             val g = roundingLimits.resolveFinalMark(r.averageMark).takeIf { it in 2..5 } ?: 2
-            m[g] = (m[g] ?: 0) + 1
+            m[g]?.add(r)
         }
         m
     }
+    val bucketCounts = remember(groupedByGrade) {
+        groupedByGrade.mapValues { it.value.size }
+    }
     val maxCnt = (bucketCounts.values.maxOrNull() ?: 1).coerceAtLeast(1)
+    var expanded by remember(ranks) { mutableStateOf(false) }
+    var selectedGrade by remember(ranks) { mutableStateOf<Int?>(null) }
 
     Surface(
+        onClick = {
+            if (expanded && selectedGrade != null) {
+                selectedGrade = null
+            } else {
+                expanded = !expanded
+                if (!expanded) selectedGrade = null
+            }
+        },
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
+        border = if (expanded) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)) else null,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
@@ -3950,11 +3977,19 @@ private fun SubjectClassDistributionDiagram(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "Статистика по классу (МЭШ)",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold
-                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Статистика по классу (МЭШ)",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = if (expanded) "Нажми на столбец оценки для фильтра"
+                        else "Нажми на гистограмму — кто на 5 / 4 / 3 / 2",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
                 Surface(
                     shape = PillShape,
                     color = MaterialTheme.colorScheme.primaryContainer
@@ -3984,6 +4019,7 @@ private fun SubjectClassDistributionDiagram(
             bucketCounts.forEach { (grade, count) ->
                 val fraction = count.toFloat() / maxCnt.toFloat()
                 val pct = ((count * 100.0) / rated.size).toInt()
+                val isSelected = expanded && selectedGrade == grade
                 val barColor = when (grade) {
                     5 -> if (isDark) ScoreGreenDark else ScoreGreenLight
                     4 -> if (isDark) ScoreBlueDark else ScoreBlueLight
@@ -3993,7 +4029,20 @@ private fun SubjectClassDistributionDiagram(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 3.dp),
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(
+                            if (isSelected) barColor.copy(alpha = 0.14f) else Color.Transparent
+                        )
+                        .clickable {
+                            if (expanded && selectedGrade == grade) {
+                                expanded = false
+                                selectedGrade = null
+                            } else {
+                                expanded = true
+                                selectedGrade = grade
+                            }
+                        }
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -4027,6 +4076,72 @@ private fun SubjectClassDistributionDiagram(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.width(58.dp)
                     )
+                }
+            }
+
+            if (expanded) {
+                Spacer(modifier = Modifier.height(8.dp))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                Spacer(modifier = Modifier.height(6.dp))
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    FilterChip(
+                        selected = selectedGrade == null,
+                        onClick = { selectedGrade = null },
+                        label = { Text("Все (${rated.size})") }
+                    )
+                    listOf(5, 4, 3, 2).forEach { g ->
+                        val cnt = bucketCounts[g] ?: 0
+                        if (cnt > 0) {
+                            FilterChip(
+                                selected = selectedGrade == g,
+                                onClick = { selectedGrade = if (selectedGrade == g) null else g },
+                                label = { Text("На «$g» ($cnt)") }
+                            )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                val visibleList = if (selectedGrade == null) rated else groupedByGrade[selectedGrade].orEmpty()
+                visibleList.forEach { r ->
+                    val g = roundingLimits.resolveFinalMark(r.averageMark).takeIf { it in 2..5 } ?: 2
+                    val gCol = when (g) {
+                        5 -> if (isDark) ScoreGreenDark else ScoreGreenLight
+                        4 -> if (isDark) ScoreBlueDark else ScoreBlueLight
+                        3 -> if (isDark) ScoreOrangeDark else ScoreOrangeLight
+                        else -> if (isDark) ScoreRedDark else ScoreRedLight
+                    }
+                    val name = r.displayName.ifBlank { "Ученик #${r.rankPlace}" }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(
+                                if (r.isCurrentUser) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                                else Color.Transparent
+                            )
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${if (r.rankPlace > 0) "#${r.rankPlace} " else ""}${if (r.isCurrentUser) "$name (Вы)" else name}",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = if (r.isCurrentUser) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "${String.format(java.util.Locale.US, "%.2f", r.averageMark)} → «$g»",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = FontWeight.ExtraBold,
+                            color = gCol
+                        )
+                    }
                 }
             }
         }

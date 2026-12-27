@@ -597,11 +597,19 @@ fun ScheduleScreen(viewModel: MeshMainViewModel) {
     LaunchedEffect(pendingScheduleSubjectScroll, scheduleToday, scheduleTomorrow, selectedDayIndex, isCollegeMode, hideExtraActivities, customClubs) {
         val targetSubj = pendingScheduleSubjectScroll ?: return@LaunchedEffect
         val todayBase = if (hideExtraActivities) scheduleToday.filterNot { it.isExtraActivity } else scheduleToday
-        val todayPairs = if (isCollegeMode) CollegeScheduleUtils.mergeConsecutiveCollegePairs(todayBase) else todayBase
+        val todayPairs = when {
+            isCollegeMode -> CollegeScheduleUtils.mergeConsecutiveCollegePairs(todayBase)
+            uiMotionStyle.mergeDoubleLessons -> ru.mesh.expressive.util.IcsCalendarExporter.mergeConsecutiveSameLessons(todayBase)
+            else -> todayBase
+        }
         val todayDisplay = CollegeScheduleUtils.mergeScheduleWithCustomClubs(todayPairs, todayDateStr, customClubs)
 
         val tomorrowBase = if (hideExtraActivities) scheduleTomorrow.filterNot { it.isExtraActivity } else scheduleTomorrow
-        val tomorrowPairs = if (isCollegeMode) CollegeScheduleUtils.mergeConsecutiveCollegePairs(tomorrowBase) else tomorrowBase
+        val tomorrowPairs = when {
+            isCollegeMode -> CollegeScheduleUtils.mergeConsecutiveCollegePairs(tomorrowBase)
+            uiMotionStyle.mergeDoubleLessons -> ru.mesh.expressive.util.IcsCalendarExporter.mergeConsecutiveSameLessons(tomorrowBase)
+            else -> tomorrowBase
+        }
         val tomorrowDisplay = CollegeScheduleUtils.mergeScheduleWithCustomClubs(tomorrowPairs, tomorrowDateStr, customClubs)
 
         val inToday = todayDisplay.indexOfFirst { it.subject.equals(targetSubj, ignoreCase = true) }
@@ -1180,67 +1188,96 @@ fun ScheduleScreen(viewModel: MeshMainViewModel) {
                             }
                         }
 
-                        // Переключатель вида расписания: Дорожная карта / Bento 2D / Список
+                        // Переключатель вида расписания: Дорожная карта / Bento 2D / Список + быстрый тумблер «Пары»
                         Spacer(modifier = Modifier.height(8.dp))
                         val activeSchedMode = advSettings.scheduleViewMode.ifBlank { "ROADMAP" }.let {
                             if (it == "ROADMAP_3D") "ROADMAP" else it
                         }
-                        Surface(
-                            shape = PillShape,
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            modifier = Modifier.fillMaxWidth()
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(3.dp),
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            Surface(
+                                shape = PillShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier.weight(1f)
                             ) {
-                                listOf(
-                                    Triple("ROADMAP", "Карта", Icons.Rounded.Timeline),
-                                    Triple("TIKTOK_BENTO", "Bento 2D", Icons.Rounded.Dashboard),
-                                    Triple("LIST", "Список", Icons.Rounded.ViewAgenda)
-                                ).forEach { (modeId, label, icon) ->
-                                    val selected = activeSchedMode == modeId
-                                    Surface(
-                                        shape = PillShape,
-                                        color = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .clip(PillShape)
-                                            .clickable {
-                                                if (!selected) {
-                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                    VibeAdvancedSettingsStore.update(context) {
-                                                        it.copy(scheduleViewMode = modeId)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(3.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    listOf(
+                                        Triple("ROADMAP", "Карта", Icons.Rounded.Timeline),
+                                        Triple("TIKTOK_BENTO", "Bento 2D", Icons.Rounded.Dashboard),
+                                        Triple("LIST", "Список", Icons.Rounded.ViewAgenda)
+                                    ).forEach { (modeId, label, icon) ->
+                                        val selected = activeSchedMode == modeId
+                                        Surface(
+                                            shape = PillShape,
+                                            color = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(PillShape)
+                                                .clickable {
+                                                    if (!selected) {
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        VibeAdvancedSettingsStore.update(context) {
+                                                            it.copy(scheduleViewMode = modeId)
+                                                        }
                                                     }
                                                 }
-                                            }
-                                    ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(vertical = 6.dp, horizontal = 10.dp),
-                                            horizontalArrangement = Arrangement.Center,
-                                            verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Icon(
-                                                imageVector = icon,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(15.dp),
-                                                tint = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text(
-                                                text = label,
-                                                style = MaterialTheme.typography.labelMedium,
-                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(vertical = 6.dp, horizontal = 8.dp),
+                                                horizontalArrangement = Arrangement.Center,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Icon(
+                                                    imageVector = icon,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(14.dp),
+                                                    tint = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text(
+                                                    text = label,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                    color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
                                         }
                                     }
+                                }
+                            }
+                            if (!isCollegeMode) {
+                                val mergeActive = uiMotionStyle.mergeDoubleLessons
+                                Surface(
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        ru.mesh.expressive.data.local.UiMotionStyleStore.setMergeDoubleLessons(context, !mergeActive)
+                                    },
+                                    shape = PillShape,
+                                    color = if (mergeActive) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    border = if (mergeActive) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)) else null
+                                ) {
+                                    Text(
+                                        text = if (mergeActive) "⛓ Пары" else "Пары",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (mergeActive) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (mergeActive) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp)
+                                    )
                                 }
                             }
                         }
