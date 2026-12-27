@@ -28,20 +28,23 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Restore optional release keystore from secrets
-        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          echo "$KEYSTORE_B64" | base64 -d > release.keystore
-          cat <<EOF > keystore.properties
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > release.keystore
+            cat <<EOF > keystore.properties
           storeFile=release.keystore
           storePassword=$KEYSTORE_PASS
           keyAlias=$KEY_ALIAS
           keyPassword=$KEY_PASS
           EOF
+          else
+            echo "No release keystore secret configured; using default debug signing."
+          fi
 
       - name: Make gradlew executable
         run: chmod +x ./gradlew
