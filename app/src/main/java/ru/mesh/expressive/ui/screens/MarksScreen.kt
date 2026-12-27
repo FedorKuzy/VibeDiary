@@ -155,6 +155,7 @@ fun MarksScreen(viewModel: MeshMainViewModel) {
     var showWrappedDialog by remember { mutableStateOf(false) }
     var showRouletteSheet by remember { mutableStateOf(false) }
     var showMeshRadarSheet by remember { mutableStateOf(false) }
+    var showMultiTablesSheet by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         ru.mesh.expressive.data.local.MarkSpoilerStore.load(context)
     }
@@ -836,6 +837,27 @@ fun MarksScreen(viewModel: MeshMainViewModel) {
                                         Icon(
                                             imageVector = Icons.Rounded.Radar,
                                             contentDescription = "Аналитика из данных МЭШ",
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    },
+                                    shape = PillShape
+                                )
+
+                                FilterChip(
+                                    selected = false,
+                                    onClick = { showMultiTablesSheet = true },
+                                    label = {
+                                        Text(
+                                            text = "Таблицы",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.TableChart,
+                                            contentDescription = "Сводные таблицы МЭШ",
                                             modifier = Modifier.size(15.dp)
                                         )
                                     },
@@ -2159,6 +2181,17 @@ fun MarksScreen(viewModel: MeshMainViewModel) {
         )
     }
 
+    if (showMultiTablesSheet) {
+        val academicClassRanks by viewModel.academicClassRanks.collectAsState()
+        ru.mesh.expressive.ui.components.MultiTableAnalyticsSheet(
+            subjects = displaySubjectSummaries,
+            academicClassRanks = academicClassRanks,
+            roundingLimits = roundingLimits,
+            showWeightedGpa = showWeightedGpa,
+            onDismiss = { showMultiTablesSheet = false }
+        )
+    }
+
     if (showTeacherSkipSheet) {
         TeacherAndSkipAnalyticsSheet(
             subjectSummaries = displaySubjectSummaries,
@@ -3000,6 +3033,7 @@ fun SubjectMarksCard(
                                 "${subjectSummary.marks.size} оценок • Прогноз: $predictedMark ($gapStr до ${predictedMark + 1})"
                             }
                             effAvg > 0.0 -> "${subjectSummary.marks.size} оценок • Прогноз: $predictedMark"
+                            subjectSummary.marks.isNotEmpty() -> "${subjectSummary.marks.size} оценок • Без ср. балла"
                             else -> "Оценок пока нет"
                         }
                         Text(

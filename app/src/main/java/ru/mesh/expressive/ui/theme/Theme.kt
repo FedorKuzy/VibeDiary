@@ -113,10 +113,23 @@ fun MeshExpressiveTheme(
         VibeAdvancedSettingsStore.current(themeContext)
     }
     val advSettings by VibeAdvancedSettingsStore.state.collectAsState()
+    val visualCfg by ru.mesh.expressive.data.local.VisualCustomizationStore.state.collectAsState()
     val effectiveAccentPreset = (uiAccentPreset ?: advSettings.uiAccentPreset).uppercase()
-    val effectiveCardCornerDp = (uiCardCornerRadiusDp ?: advSettings.uiCardCornerRadiusDp).coerceIn(12, 32)
+    val designCornerOverride = when (visualCfg.designLanguage) {
+        ru.mesh.expressive.data.local.UiDesignLanguage.NEO_BRUTALISM -> 8
+        ru.mesh.expressive.data.local.UiDesignLanguage.NOTHING_OS -> 12
+        ru.mesh.expressive.data.local.UiDesignLanguage.CYBERPUNK_HUD -> 10
+        ru.mesh.expressive.data.local.UiDesignLanguage.SOFT_CLAY -> 28
+        ru.mesh.expressive.data.local.UiDesignLanguage.IOS_LIQUID -> 22
+        ru.mesh.expressive.data.local.UiDesignLanguage.MATERIAL_EXPRESSIVE -> visualCfg.cardCornerRadiusDp
+    }
+    val effectiveCardCornerDp = (uiCardCornerRadiusDp ?: designCornerOverride).coerceIn(8, 32)
     val effectiveGlassBlurPercent = advSettings.uiGlassBlurPercent.coerceIn(0, 100)
-    val effectiveDensityMode = advSettings.uiDensityMode
+    val effectiveDensityMode = when (visualCfg.uiDensity) {
+        ru.mesh.expressive.data.local.UiDensityMode.COMPACT -> "COMPACT"
+        ru.mesh.expressive.data.local.UiDensityMode.SPACIOUS -> "COZY"
+        ru.mesh.expressive.data.local.UiDensityMode.STANDARD -> advSettings.uiDensityMode
+    }
 
     val rawBaseColorScheme = when {
         accentId == ACCENT_MONET_ID -> {
@@ -192,6 +205,77 @@ fun MeshExpressiveTheme(
         baseColorScheme
     }
 
+    val materialColorScheme = when (visualCfg.surfaceMaterial) {
+        ru.mesh.expressive.data.local.SurfaceMaterialPreset.LIQUID_GLASS,
+        ru.mesh.expressive.data.local.SurfaceMaterialPreset.IOS_GLASS -> {
+            val a = (1f - visualCfg.materialDepth * 0.58f).coerceIn(0.32f, 0.92f)
+            amoledColorScheme.copy(
+                surfaceContainerLowest = amoledColorScheme.surfaceContainerLowest.copy(alpha = a),
+                surfaceContainerLow = amoledColorScheme.surfaceContainerLow.copy(alpha = a),
+                surfaceContainer = amoledColorScheme.surfaceContainer.copy(alpha = a),
+                surfaceContainerHigh = amoledColorScheme.surfaceContainerHigh.copy(alpha = a),
+                outlineVariant = amoledColorScheme.primary.copy(alpha = 0.42f)
+            )
+        }
+        ru.mesh.expressive.data.local.SurfaceMaterialPreset.MATTE_FROST -> {
+            val a = (1f - visualCfg.materialDepth * 0.28f).coerceIn(0.65f, 0.96f)
+            amoledColorScheme.copy(
+                surfaceContainerLow = amoledColorScheme.surfaceContainerLow.copy(alpha = a),
+                surfaceContainer = amoledColorScheme.surfaceContainer.copy(alpha = a)
+            )
+        }
+        ru.mesh.expressive.data.local.SurfaceMaterialPreset.NEON_EDGE -> {
+            amoledColorScheme.copy(
+                outlineVariant = amoledColorScheme.primary.copy(alpha = (0.45f + visualCfg.materialDepth * 0.45f).coerceIn(0.4f, 0.95f)),
+                outline = amoledColorScheme.primary
+            )
+        }
+        ru.mesh.expressive.data.local.SurfaceMaterialPreset.CARBON_MESH -> if (darkTheme) {
+            amoledColorScheme.copy(
+                surfaceContainerLow = Color(0xFF10131A),
+                surfaceContainer = Color(0xFF161B24),
+                surfaceContainerHigh = Color(0xFF1E2430),
+                outlineVariant = Color(0xFF334155)
+            )
+        } else amoledColorScheme
+        ru.mesh.expressive.data.local.SurfaceMaterialPreset.CERAMIC -> {
+            amoledColorScheme.copy(
+                surfaceContainerLow = if (darkTheme) Color(0xFF1B1D24) else Color(0xFFFAFBFD),
+                surfaceContainer = if (darkTheme) Color(0xFF232630) else Color(0xFFF3F6FA),
+                outlineVariant = if (darkTheme) Color(0x55FFFFFF) else Color(0x33000000)
+            )
+        }
+        ru.mesh.expressive.data.local.SurfaceMaterialPreset.NEUMORPH_3D -> {
+            amoledColorScheme.copy(
+                surfaceContainerLow = if (darkTheme) Color(0xFF191C22) else Color(0xFFECEFF4),
+                surfaceContainer = if (darkTheme) Color(0xFF20242C) else Color(0xFFE5E9F0),
+                outlineVariant = amoledColorScheme.onSurface.copy(alpha = 0.18f)
+            )
+        }
+        ru.mesh.expressive.data.local.SurfaceMaterialPreset.STANDARD -> amoledColorScheme
+    }
+
+    val designColorScheme = when (visualCfg.designLanguage) {
+        ru.mesh.expressive.data.local.UiDesignLanguage.NOTHING_OS -> materialColorScheme.copy(
+            primary = Color(0xFFFF2A2A),
+            onPrimary = Color.White,
+            secondary = if (darkTheme) Color(0xFFE4E4E7) else Color(0xFF18181B),
+            outlineVariant = if (darkTheme) Color(0x66FFFFFF) else Color(0x66000000)
+        )
+        ru.mesh.expressive.data.local.UiDesignLanguage.CYBERPUNK_HUD -> materialColorScheme.copy(
+            primary = Color(0xFF00F5FF),
+            onPrimary = Color(0xFF061018),
+            secondary = Color(0xFFFF2E93),
+            tertiary = Color(0xFFFDE047),
+            outlineVariant = Color(0x8800F5FF)
+        )
+        ru.mesh.expressive.data.local.UiDesignLanguage.NEO_BRUTALISM -> materialColorScheme.copy(
+            outlineVariant = if (darkTheme) Color(0xFFFFFFFF) else Color(0xFF000000),
+            outline = if (darkTheme) Color(0xFFFFFFFF) else Color(0xFF000000)
+        )
+        else -> materialColorScheme
+    }
+
     val translucentColorScheme = if (translucentCards) {
         val baseAlpha = if (liquidGlass && hasWallpaper) {
             if (darkTheme) 0.14f else 0.18f
@@ -200,20 +284,20 @@ fun MeshExpressiveTheme(
         }
         val glassFactor = effectiveGlassBlurPercent / 100f
         val clampedAlpha = (1f - (1f - baseAlpha) * glassFactor).coerceIn(0.14f, 1f)
-        amoledColorScheme.copy(
-            surfaceContainerLowest = amoledColorScheme.surfaceContainerLowest.copy(alpha = clampedAlpha),
-            surfaceContainerLow = amoledColorScheme.surfaceContainerLow.copy(alpha = clampedAlpha),
-            surfaceContainer = amoledColorScheme.surfaceContainer.copy(alpha = clampedAlpha),
-            surfaceContainerHigh = amoledColorScheme.surfaceContainerHigh.copy(alpha = clampedAlpha),
-            surfaceContainerHighest = amoledColorScheme.surfaceContainerHighest.copy(alpha = clampedAlpha),
-            surfaceVariant = amoledColorScheme.surfaceVariant.copy(alpha = clampedAlpha),
-            primaryContainer = amoledColorScheme.primaryContainer.copy(alpha = clampedAlpha),
-            secondaryContainer = amoledColorScheme.secondaryContainer.copy(alpha = clampedAlpha),
-            tertiaryContainer = amoledColorScheme.tertiaryContainer.copy(alpha = clampedAlpha),
-            errorContainer = amoledColorScheme.errorContainer.copy(alpha = clampedAlpha)
+        designColorScheme.copy(
+            surfaceContainerLowest = designColorScheme.surfaceContainerLowest.copy(alpha = clampedAlpha),
+            surfaceContainerLow = designColorScheme.surfaceContainerLow.copy(alpha = clampedAlpha),
+            surfaceContainer = designColorScheme.surfaceContainer.copy(alpha = clampedAlpha),
+            surfaceContainerHigh = designColorScheme.surfaceContainerHigh.copy(alpha = clampedAlpha),
+            surfaceContainerHighest = designColorScheme.surfaceContainerHighest.copy(alpha = clampedAlpha),
+            surfaceVariant = designColorScheme.surfaceVariant.copy(alpha = clampedAlpha),
+            primaryContainer = designColorScheme.primaryContainer.copy(alpha = clampedAlpha),
+            secondaryContainer = designColorScheme.secondaryContainer.copy(alpha = clampedAlpha),
+            tertiaryContainer = designColorScheme.tertiaryContainer.copy(alpha = clampedAlpha),
+            errorContainer = designColorScheme.errorContainer.copy(alpha = clampedAlpha)
         )
     } else {
-        amoledColorScheme
+        designColorScheme
     }
 
     val colorScheme = if (hasWallpaper) {

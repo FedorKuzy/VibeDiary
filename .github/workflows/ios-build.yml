@@ -1,0 +1,54 @@
+name: Build VibeDiary iOS IPA (Unsigned for AltStore/SideStore/TrollStore)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-ios:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install XcodeGen & Verify Swift Syntax
+        working-directory: ios_app
+        run: |
+          brew install xcodegen
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          xcrun swiftc -frontend -parse Sources/*.swift Sources/*/*.swift
+
+      - name: Generate Xcode Project & Archive Unsigned .app
+        working-directory: ios_app
+        run: |
+          xcodegen generate
+          xcodebuild -quiet archive \
+            -project VibeDiaryiOS.xcodeproj \
+            -scheme VibeDiaryiOS \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$PWD/build/VibeDiary.xcarchive" \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Package & Verify Unsigned .ipa
+        working-directory: ios_app
+        run: |
+          mkdir -p Payload
+          cp -R build/VibeDiary.xcarchive/Products/Applications/VibeDiary.app Payload/
+          test -s "Payload/VibeDiary.app/VibeDiary"
+          plutil -extract CFBundleDisplayName raw "Payload/VibeDiary.app/Info.plist"
+          zip -qr VibeDiary-iOS-unsigned.ipa Payload
+
+      - name: Upload VibeDiary-iOS-unsigned.ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: VibeDiary-iOS-unsigned-ipa
+          path: ios_app/VibeDiary-iOS-unsigned.ipa

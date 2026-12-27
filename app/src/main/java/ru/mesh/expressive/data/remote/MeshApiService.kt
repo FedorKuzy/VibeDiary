@@ -1873,7 +1873,7 @@ interface MeshExamsApi {
 }
 
 interface MeshUchebnikExamsApi {
-    @GET("api/nsicache/v1/egeoge")
+    @GET("egeoge/examList.json")
     suspend fun getEgeOgeList(
         @Header("Authorization") token: String,
         @Header("x-mes-subsystem") subsystem: String = "familymp"

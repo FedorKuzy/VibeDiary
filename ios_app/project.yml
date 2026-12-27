@@ -1,0 +1,26 @@
+name: VibeDiaryiOS
+options:
+  bundleIdPrefix: ru.mesh
+  deploymentTarget:
+    iOS: "17.0"
+  xcodeVersion: "16.0"
+
+targets:
+  VibeDiaryiOS:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ru.mesh.vibediary.ios
+        PRODUCT_NAME: VibeDiary
+        MARKETING_VERSION: "5.11.0"
+        CURRENT_PROJECT_VERSION: "91"
+        SWIFT_VERSION: "5.9"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: "VibeДневник"
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: "UIInterfaceOrientationPortrait"
+        CODE_SIGNING_ALLOWED: NO
