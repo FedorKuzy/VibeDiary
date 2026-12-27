@@ -21,3 +21,5 @@ promo_*/
 keystore.properties
 *.log
 classmate_rating_history*.json
+ios_app/dist/
+*.ipa

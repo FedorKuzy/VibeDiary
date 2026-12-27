@@ -19,6 +19,8 @@ struct ChartsAnalyticsView: View {
     @EnvironmentObject private var store: MeshStore
     @State private var limit5: Double = 4.60
     @State private var limit4: Double = 3.60
+    @State private var showClassBreakdown = false
+    @State private var selectedClassGrade: Int? = nil
 
     private var predictedGrades: [Int] {
         store.subjects.compactMap { s in
@@ -155,12 +157,28 @@ struct ChartsAnalyticsView: View {
                         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20))
                     }
 
-                    // 4. Распределение рейтинга класса (Class Distribution Chart)
+                    // 4. Распределение рейтинга класса (тап раскрывает, у кого какая итоговая оценка выходит!)
                     if !store.classRanks.isEmpty {
+                        let sortedClass = store.classRanks.sorted { $0.rankPlace < $1.rankPlace }
                         VStack(alignment: .leading, spacing: 10) {
-                            Text("Распределение оценок по классу")
-                                .font(.headline)
-                            Chart(store.classRanks.sorted { $0.rankPlace < $1.rankPlace }) { row in
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Итоговые оценки класса (\(sortedClass.count) чел.)")
+                                        .font(.headline)
+                                    Text(showClassBreakdown ? "Нажми на фильтр ниже" : "Нажми — кто выходит на 5 / 4 / 3 / 2")
+                                        .font(.caption)
+                                        .foregroundStyle(store.accentColor)
+                                }
+                                Spacer()
+                                Image(systemName: showClassBreakdown ? "chevron.up" : "chevron.down")
+                                    .foregroundStyle(.secondary)
+                            }
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                withAnimation(.spring()) { showClassBreakdown.toggle() }
+                            }
+
+                            Chart(sortedClass) { row in
                                 BarMark(
                                     x: .value("Место", "#\(row.rankPlace)"),
                                     y: .value("Балл", row.averageMark)
@@ -170,6 +188,22 @@ struct ChartsAnalyticsView: View {
                             }
                             .chartYScale(domain: 2...5)
                             .frame(height: 190)
+
+                            if showClassBreakdown {
+                                Divider()
+                                ForEach(sortedClass) { row in
+                                    let grade = row.averageMark >= limit5 ? 5 : (row.averageMark >= limit4 ? 4 : (row.averageMark >= 2.60 ? 3 : 2))
+                                    HStack {
+                                        Text("#\(row.rankPlace) \(row.isCurrentUser ? "\(row.studentName) (Вы)" : row.studentName)")
+                                            .font(.caption)
+                                            .fontWeight(row.isCurrentUser ? .bold : .regular)
+                                        Spacer()
+                                        Text("\(String(format: "%.2f", row.averageMark)) → «\(grade)»")
+                                            .font(.caption.bold().monospacedDigit())
+                                            .foregroundStyle(grade == 5 ? .green : (grade == 4 ? .blue : (grade == 3 ? .orange : .red)))
+                                    }
+                                }
+                            }
                         }
                         .padding()
                         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20))

@@ -440,17 +440,18 @@ fun DesignStudioHubSheet(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        ScheduleLayoutStyle.entries.forEach { layout ->
+                        ScheduleLayoutStyle.entries
+                            .filterNot { it == ScheduleLayoutStyle.ROADMAP_3D }
+                            .forEach { layout ->
                             FilterChip(
                                 selected = visualCfg.scheduleLayout == layout,
                                 onClick = {
                                     ExpressiveHaptics.tabSwitch(view, hapticsOn)
                                     VisualCustomizationStore.update(context) { it.copy(scheduleLayout = layout) }
                                     val modeId = when (layout) {
-                                        ScheduleLayoutStyle.ROADMAP_3D -> "ROADMAP_3D"
                                         ScheduleLayoutStyle.TIKTOK_BENTO -> "TIKTOK_BENTO"
                                         ScheduleLayoutStyle.CLASSIC_LIST -> "LIST"
-                                        ScheduleLayoutStyle.ROADMAP_CLASSIC -> "ROADMAP"
+                                        else -> "ROADMAP"
                                     }
                                     ru.mesh.expressive.data.local.VibeAdvancedSettingsStore.update(context) {
                                         it.copy(scheduleViewMode = modeId)

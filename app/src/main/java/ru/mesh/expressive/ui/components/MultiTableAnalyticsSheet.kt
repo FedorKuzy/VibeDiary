@@ -309,22 +309,80 @@ fun MultiTableAnalyticsSheet(
                         }
                     }
 
-                    // 3. Распределение оценок по классу
+                    // 3. Распределение оценок по классу (кликабельная гистограмма: тап показывает, у кого какая итоговая выходит!)
                     val sortedClass = remember(academicClassRanks) {
                         academicClassRanks.filter { it.averageMark > 0.0 }.sortedBy { if (it.rankPlace > 0) it.rankPlace else 999 }
                     }
                     if (sortedClass.isNotEmpty()) {
+                        var expandedClassBreakdown by remember { mutableStateOf(false) }
+                        var selectedGradeFilter by remember { mutableStateOf<Int?>(null) }
+                        val groupedByGrade = remember(sortedClass, roundingLimits) {
+                            sortedClass.groupBy { row ->
+                                when {
+                                    row.averageMark >= roundingLimits.five -> 5
+                                    row.averageMark >= roundingLimits.four -> 4
+                                    row.averageMark >= roundingLimits.three -> 3
+                                    else -> 2
+                                }
+                            }
+                        }
                         Surface(
+                            onClick = { expandedClassBreakdown = !expandedClassBreakdown },
                             shape = RoundedCornerShape(18.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+                            border = BorderStroke(
+                                width = if (expandedClassBreakdown) 1.5.dp else 1.dp,
+                                color = if (expandedClassBreakdown) MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+                                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                            ),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(
                                 modifier = Modifier.padding(14.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Text("Распределение баллов по классу (${sortedClass.size} чел.)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Итоговые оценки класса (${sortedClass.size} чел.)",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = if (expandedClassBreakdown) "Нажми на оценку ниже для фильтра"
+                                            else "Нажми на гистограмму — кто на 5 / 4 / 3 / 2",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        listOf(5, 4, 3, 2).forEach { g ->
+                                            val cnt = groupedByGrade[g]?.size ?: 0
+                                            if (cnt > 0) {
+                                                Surface(
+                                                    shape = PillShape,
+                                                    color = when (g) {
+                                                        5 -> androidx.compose.ui.graphics.Color(0x2822C55E)
+                                                        4 -> androidx.compose.ui.graphics.Color(0x283B82F6)
+                                                        3 -> androidx.compose.ui.graphics.Color(0x28F59E0B)
+                                                        else -> androidx.compose.ui.graphics.Color(0x28EF4444)
+                                                    }
+                                                ) {
+                                                    Text(
+                                                        text = "$g:$cnt",
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                                        fontWeight = FontWeight.Bold,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                                 val primaryC = MaterialTheme.colorScheme.primary
                                 Canvas(
                                     modifier = Modifier
@@ -337,12 +395,86 @@ fun MultiTableAnalyticsSheet(
                                     sortedClass.forEachIndexed { i, row ->
                                         val norm = ((row.averageMark - 2.0) / 3.0).toFloat().coerceIn(0.05f, 1f)
                                         val h = size.height * norm
+                                        val barCol = when {
+                                            row.isCurrentUser -> androidx.compose.ui.graphics.Color(0xFF22C55E)
+                                            row.averageMark >= roundingLimits.five -> androidx.compose.ui.graphics.Color(0xAA22C55E)
+                                            row.averageMark >= roundingLimits.four -> primaryC.copy(alpha = 0.65f)
+                                            row.averageMark >= roundingLimits.three -> androidx.compose.ui.graphics.Color(0xAAF59E0B)
+                                            else -> androidx.compose.ui.graphics.Color(0xAAEF4444)
+                                        }
                                         drawRoundRect(
-                                            color = if (row.isCurrentUser) androidx.compose.ui.graphics.Color(0xFF22C55E) else primaryC.copy(alpha = 0.58f),
+                                            color = barCol,
                                             topLeft = androidx.compose.ui.geometry.Offset(i * step + (step - barW) / 2f, size.height - h),
                                             size = androidx.compose.ui.geometry.Size(barW, h),
                                             cornerRadius = androidx.compose.ui.geometry.CornerRadius(6f, 6f)
                                         )
+                                    }
+                                }
+
+                                if (expandedClassBreakdown) {
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+                                    Row(
+                                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        FilterChip(
+                                            selected = selectedGradeFilter == null,
+                                            onClick = { selectedGradeFilter = null },
+                                            label = { Text("Все (${sortedClass.size})") }
+                                        )
+                                        listOf(5, 4, 3, 2).forEach { g ->
+                                            val cnt = groupedByGrade[g]?.size ?: 0
+                                            if (cnt > 0) {
+                                                FilterChip(
+                                                    selected = selectedGradeFilter == g,
+                                                    onClick = { selectedGradeFilter = if (selectedGradeFilter == g) null else g },
+                                                    label = { Text("На «$g» ($cnt)") }
+                                                )
+                                            }
+                                        }
+                                    }
+                                    val visibleRows = if (selectedGradeFilter == null) sortedClass
+                                    else groupedByGrade[selectedGradeFilter].orEmpty()
+                                    visibleRows.forEach { row ->
+                                        val g = when {
+                                            row.averageMark >= roundingLimits.five -> 5
+                                            row.averageMark >= roundingLimits.four -> 4
+                                            row.averageMark >= roundingLimits.three -> 3
+                                            else -> 2
+                                        }
+                                        val name = row.displayName.ifBlank { "Ученик #${row.rankPlace}" }
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .background(
+                                                    if (row.isCurrentUser) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                                                    else androidx.compose.ui.graphics.Color.Transparent,
+                                                    RoundedCornerShape(8.dp)
+                                                )
+                                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = "#${row.rankPlace} ${if (row.isCurrentUser) "$name (Вы)" else name}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontWeight = if (row.isCurrentUser) FontWeight.Bold else FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Text(
+                                                text = "${String.format(Locale.US, "%.2f", row.averageMark)} → «$g»",
+                                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = when (g) {
+                                                    5 -> androidx.compose.ui.graphics.Color(0xFF22C55E)
+                                                    4 -> androidx.compose.ui.graphics.Color(0xFF3B82F6)
+                                                    3 -> androidx.compose.ui.graphics.Color(0xFFF59E0B)
+                                                    else -> androidx.compose.ui.graphics.Color(0xFFEF4444)
+                                                }
+                                            )
+                                        }
                                     }
                                 }
                             }

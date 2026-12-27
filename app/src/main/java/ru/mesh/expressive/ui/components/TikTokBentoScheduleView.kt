@@ -9,6 +9,8 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -592,11 +594,12 @@ private fun PolaroidBentoLessonCard(
                             overflow = TextOverflow.Ellipsis
                         )
 
-                        // Чип кабинета + необязательный чип ДЗ/темы
-                        Row(
+                        // Чип кабинета + необязательный чип ДЗ/темы (FlowRow, чтобы «ДЗ» никогда не переносилось на 2 строки)
+                        @OptIn(ExperimentalLayoutApi::class)
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             if (roomLabel.isNotBlank()) {
                                 Surface(
@@ -647,7 +650,9 @@ private fun PolaroidBentoLessonCard(
                                             text = "ДЗ",
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.onSurface
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            softWrap = false
                                         )
                                     }
                                 }

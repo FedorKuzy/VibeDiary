@@ -176,10 +176,15 @@ class LessonLiveService : Service() {
             rawLessons: List<LessonScheduleItem>,
             nowTime: LocalTime = LocalTime.now(),
             nowEpochMs: Long = System.currentTimeMillis(),
-            bellOffsetSeconds: Int = 0
+            bellOffsetSeconds: Int = 0,
+            todayIso: String = java.time.LocalDate.now().toString()
         ): LiveLessonStatus? {
             val lessons = rawLessons
-                .filter { !it.isCanceled && it.startTime.isNotBlank() && it.endTime.isNotBlank() }
+                .filter { lesson ->
+                    val d = lesson.date.substringBefore("T").trim()
+                    val dateMatches = d.isBlank() || d == todayIso
+                    dateMatches && !lesson.isCanceled && lesson.startTime.isNotBlank() && lesson.endTime.isNotBlank()
+                }
                 .sortedBy { it.startTime }
 
             if (lessons.isEmpty()) return null
