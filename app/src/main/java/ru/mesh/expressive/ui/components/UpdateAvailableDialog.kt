@@ -242,22 +242,50 @@ fun UpdateAvailableDialog(
                 }
 
                 if (releaseInfo.body.isNotBlank()) {
+                    val formattedLines = remember(releaseInfo.body) {
+                        releaseInfo.body
+                            .replace("\r\n", "\n")
+                            .lines()
+                            .map { it.trim() }
+                            .filter { it.isNotBlank() }
+                            .map { line ->
+                                val cleaned = line
+                                    .removePrefix("> ")
+                                    .replace("**", "")
+                                    .replace("`", "")
+                                when {
+                                    cleaned.startsWith("### ") -> true to cleaned.removePrefix("### ").trim()
+                                    cleaned.startsWith("## ") -> true to cleaned.removePrefix("## ").trim()
+                                    cleaned.startsWith("# ") -> true to cleaned.removePrefix("# ").trim()
+                                    cleaned.startsWith("- ") -> false to "• ${cleaned.removePrefix("- ").trim()}"
+                                    cleaned.startsWith("* ") -> false to "• ${cleaned.removePrefix("* ").trim()}"
+                                    else -> false to cleaned
+                                }
+                            }
+                    }
                     Surface(
                         shape = ExpressiveCardShape,
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 200.dp)
+                            .heightIn(max = 260.dp)
                     ) {
-                        Text(
-                            text = releaseInfo.body.trim(),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            lineHeight = 18.sp,
+                        Column(
                             modifier = Modifier
                                 .padding(12.dp)
-                                .verticalScroll(rememberScrollState())
-                        )
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            formattedLines.forEach { (isHeader, textLine) ->
+                                Text(
+                                    text = textLine,
+                                    style = if (isHeader) MaterialTheme.typography.labelLarge else MaterialTheme.typography.bodySmall,
+                                    fontWeight = if (isHeader) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (isHeader) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    lineHeight = 18.sp
+                                )
+                            }
+                        }
                     }
                 } else {
                     Text(

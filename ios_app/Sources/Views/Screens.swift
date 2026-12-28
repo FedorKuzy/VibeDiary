@@ -262,6 +262,9 @@ struct RatingView: View {
 
 struct SettingsView: View {
     @EnvironmentObject private var store: MeshStore
+    @State private var latestTag: String?
+    @State private var latestChangelog: String?
+    @State private var isCheckingUpdate = false
 
     var body: some View {
         NavigationStack {
@@ -275,6 +278,22 @@ struct SettingsView: View {
                         Text("Rosé Pine").tag("#EB6F92")
                         Text("Synthwave '84").tag("#FF7EDB")
                         Text("Emerald Neon").tag("#00E676")
+                    }
+                }
+                Section("Обновление с GitHub") {
+                    Button(isCheckingUpdate ? "Проверяем..." : "Проверить обновления и ченжлог") {
+                        Task { await checkGitHubRelease() }
+                    }
+                    .disabled(isCheckingUpdate)
+                    if let tag = latestTag {
+                        Text("Последний релиз: \(tag)")
+                            .font(.subheadline.bold())
+                            .foregroundStyle(store.accentColor)
+                    }
+                    if let notes = latestChangelog, !notes.isEmpty {
+                        Text(notes)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                 }
                 Section("Вибро-отклик Taptic Engine") {
@@ -293,5 +312,22 @@ struct SettingsView: View {
             }
             .navigationTitle("Дизайн")
         }
+    }
+
+    private func checkGitHubRelease() async {
+        isCheckingUpdate = true
+        defer { isCheckingUpdate = false }
+        guard let url = URL(string: "https://api.github.com/repos/FedorKuzy/VibeDiary/releases/latest") else { return }
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 12)
+        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        guard let (data, _) = try? await URLSession.shared.data(for: req),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        latestTag = json["tag_name"] as? String
+        let rawBody = (json["body"] as? String ?? "")
+            .replacingOccurrences(of: "### ", with: "")
+            .replacingOccurrences(of: "## ", with: "")
+            .replacingOccurrences(of: "**", with: "")
+            .replacingOccurrences(of: "`", with: "")
+        latestChangelog = rawBody.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
