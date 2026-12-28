@@ -15,8 +15,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: ru.mesh.vibediary.ios
         PRODUCT_NAME: VibeDiary
-        MARKETING_VERSION: "5.11.0"
-        CURRENT_PROJECT_VERSION: "91"
+        MARKETING_VERSION: "5.12.2"
+        CURRENT_PROJECT_VERSION: "96"
         SWIFT_VERSION: "5.9"
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: "VibeДневник"

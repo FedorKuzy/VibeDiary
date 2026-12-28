@@ -1,0 +1,57 @@
+{
+  "name": "VibeДневник — Официальный источник",
+  "identifier": "ru.mesh.vibediary.source",
+  "subtitle": "Неофициальный клиент МЭШ для iOS (разработан с помощью ИИ)",
+  "description": "Официальный источник AltStore / SideStore для установки и автообновления VibeДневник iOS. Проект разработан и сгенерирован с помощью ИИ.",
+  "website": "https://github.com/FedorKuzy/VibeDiary",
+  "tintColor": "#7AA2F7",
+  "featuredApps": [
+    "ru.mesh.vibediary.ios"
+  ],
+  "apps": [
+    {
+      "name": "VibeДневник",
+      "bundleIdentifier": "ru.mesh.vibediary.ios",
+      "developerName": "FedorKuzy (AI-generated)",
+      "subtitle": "МЭШ нового поколения: диаграммы, пары, браузер и темы",
+      "localizedDescription": "VibeДневник для iOS (проект разработан и сгенерирован с помощью ИИ):\n• Оценки, снайпер до 5/4 и сводная таблица\n• Интерактивные диаграммы итоговых оценок и рейтинга класса\n• Расписание с авто-объединением сдвоенных уроков («Пары»)\n• Встроенный браузер с постоянной сессией и настройкой DNS (DoH)\n• Темы GitHub (Tokyo Night, Catppuccin Mocha, Rosé Pine, Synthwave '84) и Taptic Engine под каждую оценку.",
+      "tintColor": "#7AA2F7",
+      "category": "education",
+      "versions": [
+        {
+          "version": "5.12.2",
+          "buildVersion": "96",
+          "date": "2026-12-28T13:45:00Z",
+          "localizedDescription": "v5.12.2: авто-объединение сдвоенных уроков («Пары»), встроенный браузер с постоянной сессией и DNS (DoH), интерактивная гистограмма итоговых оценок класса и отключение кэша при обновлении оценок.",
+          "downloadURL": "https://github.com/FedorKuzy/VibeDiary/releases/download/v5.12.2/VibeDiary-iOS-unsigned.ipa",
+          "size": 140407,
+          "minOSVersion": "17.0"
+        },
+        {
+          "version": "5.11.0",
+          "buildVersion": "91",
+          "date": "2026-12-27T11:10:00Z",
+          "localizedDescription": "Первый нативный SwiftUI релиз VibeДневник для iOS: оценки, диаграммы Swift Charts, расписание, ДЗ, рейтинг и темы.",
+          "downloadURL": "https://github.com/FedorKuzy/VibeDiary/releases/download/v5.11.0/VibeDiary-iOS-unsigned.ipa",
+          "size": 140407,
+          "minOSVersion": "17.0"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {}
+      }
+    }
+  ],
+  "news": [
+    {
+      "title": "Вышел VibeДневник v5.12.2 для iOS",
+      "identifier": "vibediary-ios-5122",
+      "caption": "Встроенный браузер с постоянной сессией, авто-пары в расписании и кликабельные диаграммы класса.",
+      "date": "2026-12-28T13:45:00Z",
+      "tintColor": "#7AA2F7",
+      "appID": "ru.mesh.vibediary.ios",
+      "notify": true
+    }
+  ]
+}
