@@ -22,8 +22,8 @@ android {
         applicationId = "ru.mesh.vibediary"
         minSdk = 26
         targetSdk = 36
-        versionCode = 95
-        versionName = "5.12.1"
+        versionCode = 96
+        versionName = "5.12.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

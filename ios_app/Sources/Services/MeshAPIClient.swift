@@ -76,8 +76,9 @@ final class MeshStore: ObservableObject {
 
     private func makeRequest(urlString: String) throws -> URLRequest {
         guard let url = URL(string: urlString) else { throw URLError(.badURL) }
-        var req = URLRequest(url: url)
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 20)
         req.httpMethod = "GET"
+        req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
         req.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization")
         req.setValue(authToken, forHTTPHeaderField: "Auth-Token")
         if !profileId.isEmpty {

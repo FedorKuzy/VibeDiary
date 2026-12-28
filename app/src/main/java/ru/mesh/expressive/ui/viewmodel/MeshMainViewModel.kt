@@ -2757,6 +2757,14 @@ class MeshMainViewModel(
             }
             if (liveAutoRefreshJob?.isActive == true) return
             liveAutoRefreshJob = viewModelScope.launch {
+                // Слушаем мгновенные события от перехватчика пушей официального МЭШ
+                launch {
+                    ru.mesh.expressive.service.MarksLiveSyncBus.events.collect {
+                        if (isForegroundActive.get() && sessionManager.isLoggedIn) {
+                            runCatching { repository.refreshMarksOnly(force = true) }
+                        }
+                    }
+                }
                 // Мгновенное тихое обновление оценок при возврате в приложение (если прошло >= 12 сек)
                 val nowMs = System.currentTimeMillis()
                 if (nowMs - lastForegroundResumeRefreshMs >= 12_000L &&
@@ -2865,7 +2873,12 @@ class MeshMainViewModel(
 
     fun refreshData(force: Boolean = true) {
         viewModelScope.launch {
-            if (!remoteRefreshMutex.tryLock()) return@launch
+            if (force) {
+                // При явном pull-to-refresh никогда не сбрасываем запрос молча — ждём освобождения lock
+                remoteRefreshMutex.lock()
+            } else {
+                if (!remoteRefreshMutex.tryLock()) return@launch
+            }
             _isRefreshing.value = true
             var criticalReady = false
             fun finishCritical() {
@@ -2879,6 +2892,22 @@ class MeshMainViewModel(
                 finishCritical()
             }
             try {
+                // 1. Быстро подтягиваем свежие оценки напрямую (с авто-рефрешем токена на 401/403)
+                runCatching { repository.refreshMarksOnly(force = true) }
+                // 2. Параллельно проверяем ленту уведомлений МЭШ (с обходом паузы)
+                if (sessionManager.marksNotifyEnabled) {
+                    MeshApplication.appContext?.let { ctx ->
+                        launch(kotlinx.coroutines.Dispatchers.IO) {
+                            runCatching {
+                                ru.mesh.expressive.util.MarksNotificationManager.pollNotificationsSearch(
+                                    ctx,
+                                    sessionManager,
+                                    forceBypassGap = true
+                                )
+                            }
+                        }
+                    }
+                }
                 repository.fetchRemoteData(
                     forceRefresh = force,
                     onCriticalDataReady = ::finishCritical

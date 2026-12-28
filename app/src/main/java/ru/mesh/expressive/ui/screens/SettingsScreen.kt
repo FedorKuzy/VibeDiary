@@ -2048,7 +2048,7 @@ fun SettingsScreen(
         item {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 SettingsSectionHeader("Уведомления об оценках")
-                ExpressiveSegmentedCard(index = 0, count = 1, highlighted = highlightedSettingKey == "cfg_notify") {
+                ExpressiveSegmentedCard(index = 0, count = 2, highlighted = highlightedSettingKey == "cfg_notify") {
                     SettingsToggleRow(
                         icon = Icons.Rounded.NotificationsActive,
                         title = "Уведомления об оценках",
@@ -2063,6 +2063,27 @@ fun SettingsScreen(
                             } else {
                                 viewModel.updateMarksNotifyConfig(context) { it.copy(enabled = enable) }
                             }
+                        }
+                    )
+                }
+                ExpressiveSegmentedCard(index = 1, count = 2) {
+                    val listenerEnabled = remember {
+                        ru.mesh.expressive.service.MeshPushInterceptorService.isListenerEnabled(context)
+                    }
+                    val lastIntercept = remember {
+                        ru.mesh.expressive.service.MeshPushInterceptorService.getLastInterceptSummary(context)
+                    }
+                    SettingsActionRow(
+                        icon = Icons.Rounded.Sync,
+                        title = "Подхватывать пуши официального МЭШ",
+                        subtitle = if (listenerEnabled) {
+                            "Активен ✓" + (lastIntercept?.let { " • $it" } ?: " — мгновенно синхронизирует оценки при пуше МЭШ")
+                        } else {
+                            "Нажми, чтобы выдать доступ к уведомлениям (мгновенная синхронизация при пуше МЭШ)"
+                        },
+                        accentIcon = listenerEnabled,
+                        onClick = {
+                            ru.mesh.expressive.service.MeshPushInterceptorService.openListenerSettings(context)
                         }
                     )
                 }

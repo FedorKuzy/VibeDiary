@@ -2563,8 +2563,8 @@ class MeshRepository(val sessionManager: SessionManager) {
     /**
      * Лёгкое фоновое обновление только оценок (отдельный поток раз в 2 мин).
      */
-    suspend fun refreshMarksOnly() = withContext(Dispatchers.IO) {
-        if (isFetchingRemote.get() || !sessionManager.isLoggedIn) return@withContext
+    suspend fun refreshMarksOnly(force: Boolean = false) = withContext(Dispatchers.IO) {
+        if ((!force && isFetchingRemote.get()) || !sessionManager.isLoggedIn) return@withContext
         if (RegionRegistry.currentRegion.isGosuslugiProvider) {
             fetchGosuslugiRemoteDataInternal()
             return@withContext
@@ -2585,17 +2585,38 @@ class MeshRepository(val sessionManager: SessionManager) {
                 return@withContext
             }
         }
-        val bearerToken = "Bearer $cleanRaw"
+        var bearerToken = "Bearer $cleanRaw"
         if (dynamicStudentId <= 0L) return@withContext
         runCatching {
-            val mobileResp = MeshNetworkClient.familyMobileApi.getSubjectMarksShort(
+            var mobileResp = MeshNetworkClient.familyMobileApi.getSubjectMarksShort(
                 bearerToken,
                 dynamicProfileId,
                 RegionRegistry.currentRegion.mesSubsystem,
                 "diary-mobile",
                 dynamicStudentId,
-                "no-cache"
+                "no-cache, no-store"
             )
+            // Если сервер отклонил токен (401/403), принудительно обновляем токен и повторяем запрос!
+            if (mobileResp.code() == 401 || mobileResp.code() == 403) {
+                val outcome = refreshTokenWithOutcome(failedToken = cleanRaw)
+                val refreshed = outcome.newToken?.let { ru.mesh.expressive.data.local.TokenUtils.normalizeRawToken(it) }
+                if (!refreshed.isNullOrBlank()) {
+                    rawToken = refreshed
+                    cleanRaw = refreshed
+                    bearerToken = "Bearer $cleanRaw"
+                    mobileResp = MeshNetworkClient.familyMobileApi.getSubjectMarksShort(
+                        bearerToken,
+                        dynamicProfileId,
+                        RegionRegistry.currentRegion.mesSubsystem,
+                        "diary-mobile",
+                        dynamicStudentId,
+                        "no-cache, no-store"
+                    )
+                } else if (!outcome.networkError && outcome.shouldNotifyUnauthorized) {
+                    notifyUnauthorized()
+                    return@runCatching
+                }
+            }
             val marksResp = if (mobileResp.isSuccessful && mobileResp.body()?.payload != null) {
                 mobileResp
             } else if (RegionRegistry.currentRegion.isCollege) {
